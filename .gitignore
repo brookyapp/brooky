@@ -1,0 +1,11 @@
+# Local-only notes (not published)
+/notes/
+
+# Build output
+/build/
+/dist/
+*.o
+*.dSYM/
+
+# macOS
+.DS_Store

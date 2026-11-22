@@ -1,0 +1,238 @@
+# Design: architecture of the first version
+
+Draft, **November 2026**. Builds on the [research](research.md) and records decisions and open questions. No code has been written yet; estimates are not measured.
+
+## 1. Goals
+
+1. **A standalone app.** Users install one application. No BlackHole, Loopback or other third-party drivers. No need to disable SIP. Like Loopback: install, enter the administrator password once, grant microphone access — done.
+2. **Stereo and multichannel.** Each device is captured in full, all channels. Any channel or any stereo pair can become a mixer strip. A stereo strip stays stereo all the way to the output.
+3. **Any sample rate.** Devices running at different rates (44.1 / 48 / 96 kHz) and on different physical clocks work together without clicks and without accumulating latency.
+4. **A virtual input** "Audio Mixer Out" (working name) that Zoom, OBS, DAWs and any Core Audio app can select. The receiving app needs no extra permissions.
+5. **Separate monitoring** to headphones/speakers, independent of what goes to the call.
+
+Non-goals for the first version: per-app audio capture (process taps), effect plug-ins, network transport, Windows/Linux.
+
+## 2. Lessons from OpenConnct
+
+[OpenConnct](https://github.com/trsdn/OpenConnct) (MIT) is the closest existing app in spirit: a single install with its own virtual input, but mono output. Its `main` branch was reviewed at commit `1c5d2b3` (22 Sep 2026). No code is copied (see §8); the techniques are described below in our own words.
+
+### How it works
+
+```mermaid
+flowchart LR
+    MicA[USB mic A] --> InA[AUHAL input A<br/>clock A] --> DownA[downmix to mono] --> RingA[ring A]
+    MicB[USB mic B] --> InB[AUHAL input B<br/>clock B] --> DownB[downmix to mono] --> RingB[ring B]
+    RingA --> SRC_A[PI controller +<br/>resampler] --> Mix[mono sum]
+    RingB --> SRC_B[PI controller +<br/>resampler] --> Mix
+    Mix --> Out[AUHAL output<br/>master clock, 48 kHz] --> Sink
+    subgraph drv [OpenConnct.driver in coreaudiod]
+      Sink[hidden output Sink] --> Ring[ring, 16384 frames] --> VMic[visible input Mic]
+    end
+    VMic --> Zoom
+```
+
+### Why it is mono
+
+Mono is a design choice, not a macOS limitation:
+
+- the input callback **averages all channels of a device into one** before the ring buffer;
+- the rest of the path is single-channel: strip, fader, sum;
+- the stereo virtual device receives **the same sum in L and R**.
+
+The README states this under Known limitations: panning and separate buses are not planned. The driver itself is stereo (2 channels, Float32), so stereo only requires a different engine in the app.
+
+### What we adopt
+
+| Technique | Why |
+|---|---|
+| **A logic-free driver.** An AudioServerPlugIn in C, no DSP, no dependencies, no Swift/ObjC. It only holds the ring and answers HAL property queries. All processing lives in the app | A fault in `coreaudiod` kills audio system-wide; an app crash is safe |
+| **A pair of devices: hidden output + visible input** sharing one ring inside the driver. The app writes to the hidden output through a regular AUHAL unit; Zoom reads the visible input | No IPC, shared memory or Mach services between the app and `coreaudiod`. The hidden output cannot be picked as speakers, so no feedback loop |
+| **A shared timeline** for both devices derived from `mach_absolute_time()`; ring position = sample time modulo ring length | Writer and reader line up without a handshake |
+| **Silence on a stale writer**: if the app writes nothing for 200 ms, the input returns zeros | Old audio does not loop after the app crashes |
+| **One ring and one PI controller per device**; the error is ring fill vs. target. The correction factor multiplies the nominal rate ratio and drives a fractional resampler | Correct clock-drift handling without an Aggregate Device |
+| Controller tuned for **damping ≈ 0.9**, with anti-windup and clamps on the integrator, ratio and slew rate | Per their measurements, a one-period step settles in < 90 s without overshooting into an underrun |
+| **Priming:** a strip is only read once its ring holds a full cushion. An empty ring resets the strip and controller and primes again | Otherwise underruns never stop |
+| **A muted strip keeps draining its ring and tracking drift**; only DSP is skipped | After unmute you hear the present, not a backlog |
+| **A newly seen device starts muted**; settings are stored by UID and survive reconnects | No sudden doubled voice in a call |
+| **Driver installation from within the app**: the driver ships inside the `.app`; on first launch a banner offers to install it, one password prompt, signature check, atomic swap, `coreaudiod` restart | Loopback-like UX without a separate `.pkg` |
+| Test tools: the driver against a fake HAL host, a "tone into output → capture from input" probe, simulated drift over hours | Test the driver without `sudo` and drift without waiting in real time |
+
+### What we do differently
+
+| OpenConnct | Here | Why |
+|---|---|---|
+| The whole device is downmixed to mono | The device is captured in full; strips are built from any channels | Stereo guitar and 8 HX channels |
+| One resampler per mono channel | **One resampler per device**, all channels sharing one phase | Otherwise L and R of a pair can drift apart in phase |
+| Cubic (Catmull–Rom) interpolation | Polyphase windowed-sinc with a variable ratio; bypass when the ratio is exactly 1 | Cubic is fine for voice but rolls off highs and aliases on music |
+| Ring fill target of 1536 frames (32 ms at 48 kHz) | Target derived from device buffer sizes, aiming at 256–512 frames (5–11 ms) | 32 ms per device is a lot for a musician |
+| 48 kHz everywhere | Session rate is selectable; the driver supports several rates (see §4) | Requirement: any sample rate |
+| No monitoring | A separate Monitor bus to any output device | Hear your own mix |
+| Level via the microphone's hardware gain | Kept as an option for microphones; never touched on the HX | HX levels are set in the unit itself |
+
+## 3. Architecture
+
+```mermaid
+flowchart LR
+    subgraph hw [Physical devices]
+      HX[HX Stomp<br/>8 inputs, own clock]
+      Mic[USB microphone<br/>1–2 inputs, own clock]
+      Phones[Headphones / speakers]
+    end
+    subgraph app [Application]
+      direction LR
+      CapHX[HX capture] --> RHX[HX ring<br/>8 channels] --> SHX[HX resampler]
+      CapMic[mic capture] --> RMic[mic ring] --> SMic[mic resampler]
+      SHX --> Strips[strips:<br/>channels, gain, pan, mute]
+      SMic --> Strips
+      Strips --> Send[Send bus<br/>stereo]
+      Strips --> Mon[Monitor bus<br/>stereo]
+      Send --> OutV[AUHAL → hidden output]
+      Mon --> RMon[monitor ring] --> SMon[resampler] --> OutM[AUHAL → headphones]
+    end
+    subgraph drv [Driver in coreaudiod]
+      Hidden[hidden output] --> DRing[ring] --> VIn[virtual input<br/>Audio Mixer Out]
+    end
+    HX --> CapHX
+    Mic --> CapMic
+    OutV --> Hidden
+    VIn --> Zoom[Zoom / OBS / DAW]
+    OutM --> Phones
+```
+
+Components:
+
+- **Driver** — C, AudioServerPlugIn, no logic (as in OpenConnct). Publishes the "hidden output + visible input" pair. Stereo in v1, multichannel later.
+- **Engine** — C++ real-time part plus a thin Swift control layer. Per-device capture, rings, resamplers, strips, buses, meters. Real-time rules as in the [research, §7](research.md#7-architecture-of-a-custom-application).
+- **UI** — SwiftUI. Devices, strips with channel selection, Send/Monitor, meters. A modern interface of our own.
+- **Driver installer** — inside the app (see §5).
+
+## 4. Sample rates and clocks
+
+Key idea: **a nominal rate and a physical clock are different things.** Two devices "at 48 kHz" with different crystals still drift apart by tens of ppm. So the design is built around **clock domains** from the start, and different nominal rates are a special case of the same mechanism.
+
+### Terms
+
+- **Session rate** — the rate the engine computes at and the virtual input runs at. Chosen by the user: 44.1 / 48 / 88.2 / 96 kHz. Default **48 kHz**, the native rate of Zoom and most calling apps.
+- **Clock domain** — a device with its own clock. Devices sharing the same non-zero `kAudioDevicePropertyClockDomain` (e.g. parts of one interface) are one domain; 0 means "unknown, assume separate".
+- **Master clock** — the domain the engine counts blocks by. All other domains follow it.
+
+### Rule
+
+For every follower domain:
+
+```
+ratio = (device nominal rate / session rate) × PI controller correction
+```
+
+The same resampler covers both cases:
+
+- **44.1 kHz microphone in a 48 kHz session:** nominal ratio 0.91875, the controller adds ± tens of ppm.
+- **96 kHz interface:** 2.0 × correction. Downsampling needs an anti-aliasing filter, which the windowed-sinc provides.
+- **Same 48 kHz, different clock:** 1.0 × correction.
+
+Any combination of devices therefore works **without changing the devices' own settings**. A "Switch HX to 48 kHz" button appears only when the device supports the session rate (`kAudioDevicePropertyAvailableNominalSampleRates`). We never change another device's rate automatically: that affects other apps.
+
+### Master clock
+
+| Option | How | Pros | Cons | When |
+|---|---|---|---|---|
+| **A. Virtual device clock** (as in OpenConnct) | The engine ticks from the AUHAL output into the driver's hidden output; the driver derives time from `mach_absolute_time()` | Never disappears: any USB cable can be pulled and the call continues | **Every** physical device is resampled, including the main HX | PoC and MVP |
+| **B. Clock of a chosen device** ("Clock: HX Stomp") | The app measures the HX's actual rate and passes it to the driver; the driver timestamps the virtual input at that rate | The HX → Send path has **no SRC at all**: at unity gain and matching rate, samples are untouched | The driver gets more complex (needs an app → driver channel); falling back to A when the HX disconnects | After MVP, if measurements show SRC is audible |
+
+Monitoring is also a follower domain: the Monitor bus is written to its own ring and resampled to the headphones' clock. If the headphones hang off the same HX and the HX is master, no SRC is needed.
+
+### Rate changes at runtime
+
+- **A device changes rate** (listener on `kAudioDevicePropertyNominalSampleRate`): only its domain restarts — ring, resampler, controller, priming. Other strips keep playing; that device's strips fade to silence during the restart.
+- **The user changes the session rate:** a short fade-out of the whole engine, rebuild, fade-in. The call hears a moment of silence, not a click.
+- **Someone changes the virtual input's rate** (e.g. a DAW via Audio MIDI Setup): the driver performs a standard configuration change and notifies the app, which adopts it as the new session rate.
+
+### Phasing
+
+- **PoC:** the driver runs at 48 kHz only, like OpenConnct — this keeps the configuration-change state machine out of the first driver. But **the engine and data model are rate-agnostic from day one**: nominal ratios, one resampler per domain, no 48000 constants outside configuration.
+- **MVP:** the driver advertises 44.1 / 48 / 88.2 / 96 kHz and supports configuration changes.
+- **After MVP:** master clock option B.
+
+### Resampler quality and latency
+
+- Requirements verified by tests: flat response to 20 kHz, image/alias rejection, THD+N on a sine. Concrete numbers are chosen after the first measurements, not in advance.
+- Bypass: if a domain is master and nominal rates match, samples are copied without the resampler.
+- Domain latency ≈ ring fill target + half the resampler filter length. The fill target is derived from the actual buffer sizes (`kAudioDevicePropertyBufferFrameSize`) at both ends, not a single constant. Measured in a loop, not trusted from calculation.
+
+## 5. A virtual device without SIP
+
+### How Loopback does it
+
+Since version 2.4 (June 2024), Loopback on macOS 14.5+ installs with one administrator password for the ARK component, then the "System Audio Access" and "Microphone Access" permissions. Rogue Amoeba state explicitly: no security-setting changes, no system extensions, no restarts; devices exist even when Loopback is not running. Earlier versions (the ACE component) required Reduced Security in Recovery and restarts — which is where the "you have to disable SIP" impression comes from. [Rogue Amoeba, June 2024](https://weblog.rogueamoeba.com/2024/06/07/now-you-can-install-loopback-in-under-one-minute/), [Loopback manual](https://rogueamoeba.com/support/manuals/loopback/), [release notes](https://rogueamoeba.com/loopback/releasenotes.php).
+
+Rogue Amoeba do not describe ARK's internals publicly, but on a machine with Loopback installed it is directly visible: `/Library/Audio/Plug-Ins/HAL/ARK.driver` is a regular **AudioServerPlugIn** (CFPlugIn type `443ABAB8-…`, the Core Audio server plug-in type), signed with Developer ID and the hardened runtime, version 13.5.6. Its `Info.plist` declares the Mach service `com.rogueamoeba.ARK.driver`, and its resources contain a helper app: the driver talks to its host process over IPC, apparently to create devices on the fly. The System Audio Access permission is most likely needed for per-app capture. We do not need that: we only capture physical inputs, for which microphone access is enough.
+
+### Our approach
+
+An AudioServerPlugIn is a user-space plug-in loaded by `coreaudiod` (in a separate helper process on current macOS). It is neither a kext nor a DriverKit extension, and Apple recommends this path for virtual devices. SIP and Reduced Security are **not needed** — those are required for kexts and the old ACE. [Apple: virtual driver](https://developer.apple.com/documentation/coreaudio/creating-an-audio-server-driver-plug-in), [BlackHole](https://github.com/ExistentialAudio/BlackHole), [Apple DTS on DriverKit](https://developer.apple.com/forums/thread/775341).
+
+What the user sees:
+
+1. Installs the app (DMG, drag to Applications).
+2. On first launch, an "Install audio device" banner and **one** administrator password prompt.
+3. Microphone access permission (to capture the HX and the microphone).
+4. Selects "Audio Mixer Out" in Zoom. Zoom needs no extra permissions — to Zoom it is a regular microphone.
+
+What the installer does (the OpenConnct and Splitwave scheme, both via `osascript … with administrator privileges`):
+
+- the driver ships inside the `.app`; the install script lives in the signed bundle too;
+- running as root, the script re-verifies the driver's signature, copies it next to the old one and swaps atomically;
+- restarts `coreaudiod` with `killall coreaudiod` (`launchctl kickstart` is refused since macOS 14.4, [Apple forums](https://developer.apple.com/forums/thread/748228));
+- this repeats only when the driver is updated. So the driver is kept as simple and stable as possible: the less it changes, the fewer password prompts.
+
+The alternative is an `SMAppService` daemon: also supported, but it adds a Login Items approval and a permanent root process. OpenConnct deliberately avoided it; we start with the one-shot script too.
+
+**Dynamic devices without a password.** Splitwave keeps the list of virtual devices in a root-owned configuration file that the driver reads: adding a device needs neither a password nor a `coreaudiod` restart. Not needed for v1 with one fixed stereo input, but worth planning for a multichannel DAW output.
+
+**Signing.** Apple does not publish explicit signing requirements for HAL plug-ins. OpenConnct states that a plug-in without Developer ID is silently not loaded; reports for older systems differ. Plan: Developer ID + hardened runtime + notarized DMG for releases; verify during the PoC whether an ad-hoc build loads at least locally for development.
+
+**Driver sandbox.** The plug-in cannot call the client HAL API, can only write to temporary directories, and can only use Mach services declared in `AudioServerPlugIn_MachServices` ([QA1811](https://developer.apple.com/library/archive/qa/qa1811/_index.html)). The "hidden output + visible input" scheme needs no IPC at all, so this restriction does not affect us.
+
+### The driverless option — fallback only
+
+Process tap + public aggregate (apparently how Ladiocast's Loopback Streamer works): no installation, but **every receiving app** (Zoom etc.) needs the System Audio Recording permission, the device disappears when our app quits, a crash leaves a stale aggregate behind, and the rate follows the output device. That is worse than one password at install. Not planned; possibly an experiment later. [Apple: taps](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps), [Ladiocast](https://apps.apple.com/us/app/ladiocast/id411213048).
+
+## 6. Data model
+
+```
+Device      UID, name, clock domain, nominal rate, input channel count
+Strip       source (device UID + channel indices), kind mono | stereo,
+            gain (dB), pan (mono) or balance/width (stereo), mute, solo,
+            sends: Send (on/level), Monitor (on/level)
+Bus         Send → virtual input; Monitor → chosen output device
+Session     rate, master clock, strips, preset
+```
+
+- Channels are numbered from 1 in the UI and from 0 in the model. HX preset: 1–2 stereo "HX Path A"; other pairs available but off.
+- A mono strip without panning goes exactly to the centre with level compensation (pan law to be chosen and fixed: −3 dB or −4.5 dB).
+- Everything is stored by device UID, not by `AudioObjectID` or name.
+
+## 7. Roadmap
+
+| Stage | Outcome | Verification |
+|---|---|---|
+| **0. Skeleton** | Repository layout, build system, CI, license | A universal binary builds |
+| **1. Loopback driver** | "Hidden output + visible input", 2 channels, 48 kHz; fake-host tests; "tone → input" probe | Bit-exact samples through the loop; the input is visible in Zoom |
+| **2. Engine, one domain** | HX → strips → Send into the driver; master clock = virtual device | L-only/R-only test; all 8 HX channels in turn |
+| **3. Several domains** | + a microphone on a different clock; rings, PI controller, sinc resampler; a 44.1 kHz microphone | 2 hours with no growing latency or drop/repeat; resampler frequency response/THD |
+| **4. Monitoring** | Monitor bus to a separate device | Loop latency measured |
+| **5. MVP** | UI, presets, driver installer, device reconnects, multi-rate driver | Checklist from the [research, §10](research.md#10-proposed-mvp-and-acceptance-criteria) |
+| **6. Beyond** | Device master clock (option B), multichannel virtual output for DAWs | Based on measurements |
+
+Stages 0–1 are detailed in the [roadmap](roadmap.md).
+
+## 8. Decisions
+
+- **All code is our own.** From OpenConnct and other projects we take only ideas and techniques (§2), described in our own words and implemented from Apple's public documentation. Their source code, texts and interfaces are not copied — even where the license would allow it.
+- **License: MIT.** Anyone may use, modify and redistribute the code, including in closed products, as long as the copyright notice is kept. No third-party GPL code (e.g. BlackHole) is included, so nothing conflicts with MIT.
+
+## 9. Open questions
+
+- **Apple Developer Program ($99/year)** — needed for Developer ID signing and notarization. To be verified in the PoC how strictly it is required for the plug-in to load (see §5).
+- **Name** of the app and the virtual device.
+- **Pan law** and how a mono microphone sits in the stereo mix.
