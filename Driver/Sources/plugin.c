@@ -1,9 +1,16 @@
 // plugin.c — Audio Mixer AudioServerPlugIn.
 //
-// Stage 1.1 probe: publishes one visible 2-channel input, "Audio Mixer Out",
-// that delivers silence. Its only purpose is to find out whether coreaudiod
-// loads the plug-in with a given signature. The hidden sink and the ring
-// buffer come in stage 1.2–1.3.
+// Publishes two 2-channel, 48 kHz devices:
+//
+//   "Audio Mixer Out"   visible input   what Zoom, OBS and DAWs select
+//   "Audio Mixer Sink"  hidden output   what the Audio Mixer app renders into
+//
+// The sink is hidden so that nobody can pick it as their speakers. Hidden
+// devices are not listed by the HAL and cannot become a default device; the
+// app finds the sink by its UID.
+//
+// Stage 1.2: the input still delivers silence and the sink discards what it
+// receives. The shared ring buffer that connects them comes in stage 1.3.
 //
 // This code runs inside the Core Audio server. A crash here takes audio down
 // for the whole machine, so the driver stays small: no DSP, no dependencies,
@@ -34,6 +41,8 @@ enum {
     kObjectID_PlugIn    = kAudioObjectPlugInObject,
     kObjectID_Out       = 2,
     kObjectID_OutStream = 3,
+    kObjectID_Sink       = 4,
+    kObjectID_SinkStream = 5,
 };
 
 #pragma mark - Object descriptions
@@ -59,6 +68,16 @@ static const AMDevice kDevices[] = {
         .isInput = true,
         .isHidden = false,
         .canBeDefault = true,
+    },
+    {
+        .device = kObjectID_Sink,
+        .stream = kObjectID_SinkStream,
+        .name = CFSTR(AM_SINK_NAME),
+        .uid = CFSTR(AM_SINK_UID),
+        .modelUID = CFSTR(AM_SINK_MODEL_UID),
+        .isInput = false,
+        .isHidden = true,
+        .canBeDefault = false,
     },
 };
 
@@ -656,7 +675,7 @@ static OSStatus AM_BeginIOOperation(AudioServerPlugInDriverRef inDriver, AudioOb
     return kAudioHardwareNoError;
 }
 
-// Realtime. Stage 1.1 delivers silence on the input.
+// Realtime. Stage 1.2: the input delivers silence; the sink discards its mix.
 static OSStatus AM_DoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID,
                                  AudioObjectID inStreamObjectID, UInt32 inClientID, UInt32 inOperationID,
                                  UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo,

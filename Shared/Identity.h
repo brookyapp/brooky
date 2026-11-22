@@ -24,7 +24,7 @@
 #define AM_OUT_UID              "AudioMixerOut_UID"
 #define AM_OUT_MODEL_UID        "AudioMixerOut_ModelUID"
 
-// Hidden output the app renders into (stage 1.2; not published yet).
+// Hidden output the app renders into. Found by UID only.
 #define AM_SINK_NAME            "Audio Mixer Sink"
 #define AM_SINK_UID             "AudioMixerSink_UID"
 #define AM_SINK_MODEL_UID       "AudioMixerSink_ModelUID"

@@ -156,164 +156,222 @@ static void* LoadFactory(const char* path)
 
 #pragma mark - Tests
 
-static void TestPlugIn(AudioObjectID* outInputDevice)
+// What each published device must look like.
+typedef struct {
+    const char* name;
+    const char* uid;
+    const char* modelUID;
+    Boolean     isInput;
+    Boolean     isHidden;
+} DeviceSpec;
+
+static const DeviceSpec kSpecs[] = {
+    { AM_OUT_NAME,  AM_OUT_UID,  AM_OUT_MODEL_UID,  true,  false },
+    { AM_SINK_NAME, AM_SINK_UID, AM_SINK_MODEL_UID, false, true  },
+};
+#define kSpecCount ((UInt32)(sizeof(kSpecs) / sizeof(kSpecs[0])))
+
+static AudioObjectID DeviceForUID(const char* uidString)
+{
+    CFStringRef uid = CFStringCreateWithCString(NULL, uidString, kCFStringEncodingUTF8);
+    AudioObjectID found = kAudioObjectUnknown;
+    Get(kAudioObjectPlugInObject, kAudioPlugInPropertyTranslateUIDToDevice, kAudioObjectPropertyScopeGlobal,
+        sizeof(uid), &uid, &found, sizeof(found), NULL);
+    CFRelease(uid);
+    return found;
+}
+
+static void TestPlugIn(AudioObjectID outDevices[kSpecCount])
 {
     const AudioObjectID plugIn = kAudioObjectPlugInObject;
     CHECK(GetU32(plugIn, kAudioObjectPropertyClass, kAudioObjectPropertyScopeGlobal) == kAudioPlugInClassID, "plug-in class");
     CheckString(plugIn, kAudioObjectPropertyManufacturer, AM_MANUFACTURER);
 
+    // The plug-in lists every device, hidden ones included: hiding them from
+    // the system-wide list is the HAL's job, driven by kAudioDevicePropertyIsHidden.
     AudioObjectID devices[8] = { 0 };
     UInt32 got = 0;
     Get(plugIn, kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, 0, NULL, devices, sizeof(devices), &got);
     UInt32 count = got / sizeof(AudioObjectID);
-    CHECK(count == 1, "expected 1 device, got %u", count);
+    CHECK(count == kSpecCount, "expected %u devices, got %u", kSpecCount, count);
 
     // A buffer too small for the list must not overflow.
     AudioObjectID one = 0;
     Get(plugIn, kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, 0, NULL, &one, sizeof(one), &got);
     CHECK(got == sizeof(one), "truncated device list returned %u bytes", got);
 
-    CFStringRef uid = CFSTR(AM_OUT_UID);
-    AudioObjectID byUID = kAudioObjectUnknown;
-    Get(plugIn, kAudioPlugInPropertyTranslateUIDToDevice, kAudioObjectPropertyScopeGlobal,
-        sizeof(uid), &uid, &byUID, sizeof(byUID), NULL);
-    CHECK(byUID == devices[0], "UID lookup returned %u, expected %u", byUID, devices[0]);
+    for (UInt32 i = 0; i < kSpecCount; ++i) {
+        outDevices[i] = DeviceForUID(kSpecs[i].uid);
+        CHECK(outDevices[i] != kAudioObjectUnknown, "UID %s not found", kSpecs[i].uid);
+        Boolean listed = false;
+        for (UInt32 j = 0; j < count; ++j) { listed |= devices[j] == outDevices[i]; }
+        CHECK(listed, "device %s missing from the device list", kSpecs[i].name);
+        for (UInt32 j = 0; j < i; ++j) {
+            CHECK(outDevices[i] != outDevices[j], "two UIDs map to device %u", outDevices[i]);
+        }
+    }
 
-    CFStringRef bogus = CFSTR("no-such-device");
-    AudioObjectID none = 42;
-    Get(plugIn, kAudioPlugInPropertyTranslateUIDToDevice, kAudioObjectPropertyScopeGlobal,
-        sizeof(bogus), &bogus, &none, sizeof(none), NULL);
-    CHECK(none == kAudioObjectUnknown, "unknown UID resolved to %u", none);
+    CHECK(DeviceForUID("no-such-device") == kAudioObjectUnknown, "unknown UID resolved to a device");
 
     AudioObjectPropertyAddress unknown = Addr('zzzz', kAudioObjectPropertyScopeGlobal);
     CHECK(!D->HasProperty(gDriver, plugIn, 0, &unknown), "unknown property reported as present");
     CHECK(!D->HasProperty(gDriver, 999, 0, &unknown), "unknown object reported a property");
-
-    *outInputDevice = devices[0];
 }
 
-static AudioObjectID TestDevice(AudioObjectID dev)
+static AudioObjectID TestDevice(const DeviceSpec* spec, AudioObjectID dev)
 {
     const AudioObjectPropertyScope G = kAudioObjectPropertyScopeGlobal;
-    CHECK(GetU32(dev, kAudioObjectPropertyClass, G) == kAudioDeviceClassID, "device class");
-    CHECK(GetU32(dev, kAudioObjectPropertyOwner, G) == kAudioObjectPlugInObject, "device owner");
-    CheckString(dev, kAudioObjectPropertyName, AM_OUT_NAME);
-    CheckString(dev, kAudioDevicePropertyDeviceUID, AM_OUT_UID);
-    CheckString(dev, kAudioDevicePropertyModelUID, AM_OUT_MODEL_UID);
-    CHECK(GetU32(dev, kAudioDevicePropertyTransportType, G) == kAudioDeviceTransportTypeVirtual, "transport type");
-    CHECK(GetU32(dev, kAudioDevicePropertyDeviceIsAlive, G) == 1, "alive");
-    CHECK(GetU32(dev, kAudioDevicePropertyDeviceIsRunning, G) == 0, "running before StartIO");
-    CHECK(GetU32(dev, kAudioDevicePropertyIsHidden, G) == 0, "input must be visible");
-    CHECK(GetU32(dev, kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioObjectPropertyScopeInput) == 1, "default input");
-    CHECK(GetU32(dev, kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioObjectPropertyScopeOutput) == 0, "not a default output");
-    CHECK(GetU32(dev, kAudioDevicePropertyDeviceCanBeDefaultSystemDevice, G) == 0, "not a system device");
-    CHECK(GetU32(dev, kAudioDevicePropertyZeroTimeStampPeriod, G) >= 10923, "zero time stamp period too small");
+    const AudioObjectPropertyScope mine = spec->isInput ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput;
+    const AudioObjectPropertyScope other = spec->isInput ? kAudioObjectPropertyScopeOutput : kAudioObjectPropertyScopeInput;
+
+    CHECK(GetU32(dev, kAudioObjectPropertyClass, G) == kAudioDeviceClassID, "%s: device class", spec->name);
+    CHECK(GetU32(dev, kAudioObjectPropertyOwner, G) == kAudioObjectPlugInObject, "%s: owner", spec->name);
+    CheckString(dev, kAudioObjectPropertyName, spec->name);
+    CheckString(dev, kAudioDevicePropertyDeviceUID, spec->uid);
+    CheckString(dev, kAudioDevicePropertyModelUID, spec->modelUID);
+    CHECK(GetU32(dev, kAudioDevicePropertyTransportType, G) == kAudioDeviceTransportTypeVirtual, "%s: transport", spec->name);
+    CHECK(GetU32(dev, kAudioDevicePropertyDeviceIsAlive, G) == 1, "%s: alive", spec->name);
+    CHECK(GetU32(dev, kAudioDevicePropertyDeviceIsRunning, G) == 0, "%s: running before StartIO", spec->name);
+    CHECK(GetU32(dev, kAudioDevicePropertyIsHidden, G) == (spec->isHidden ? 1u : 0u), "%s: hidden flag", spec->name);
+
+    UInt32 canBeDefault = spec->isHidden ? 0 : 1;
+    CHECK(GetU32(dev, kAudioDevicePropertyDeviceCanBeDefaultDevice, mine) == canBeDefault, "%s: can be default", spec->name);
+    CHECK(GetU32(dev, kAudioDevicePropertyDeviceCanBeDefaultDevice, other) == 0, "%s: default in the wrong direction", spec->name);
+    CHECK(GetU32(dev, kAudioDevicePropertyDeviceCanBeDefaultSystemDevice, G) == 0, "%s: system device", spec->name);
+    CHECK(GetU32(dev, kAudioDevicePropertyZeroTimeStampPeriod, G) >= 10923, "%s: zero time stamp period", spec->name);
     GetU32(dev, kAudioDevicePropertyLatency, G);
     GetU32(dev, kAudioDevicePropertySafetyOffset, G);
     GetU32(dev, kAudioDevicePropertyClockDomain, G);
 
     Float64 rate = 0;
     Get(dev, kAudioDevicePropertyNominalSampleRate, G, 0, NULL, &rate, sizeof(rate), NULL);
-    CHECK(rate == 48000.0, "rate %f", rate);
+    CHECK(rate == 48000.0, "%s: rate %f", spec->name, rate);
 
     AudioValueRange ranges[4];
     UInt32 got = 0;
     Get(dev, kAudioDevicePropertyAvailableNominalSampleRates, G, 0, NULL, ranges, sizeof(ranges), &got);
-    CHECK(got == sizeof(AudioValueRange) && ranges[0].mMinimum == 48000.0, "available rates");
+    CHECK(got == sizeof(AudioValueRange) && ranges[0].mMinimum == 48000.0, "%s: available rates", spec->name);
 
     UInt32 stereo[2] = { 0, 0 };
     Get(dev, kAudioDevicePropertyPreferredChannelsForStereo, G, 0, NULL, stereo, sizeof(stereo), NULL);
-    CHECK(stereo[0] == 1 && stereo[1] == 2, "stereo channels %u/%u", stereo[0], stereo[1]);
+    CHECK(stereo[0] == 1 && stereo[1] == 2, "%s: stereo channels %u/%u", spec->name, stereo[0], stereo[1]);
 
     AudioObjectID streams[4] = { 0 };
-    Get(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, 0, NULL, streams, sizeof(streams), &got);
-    CHECK(got == sizeof(AudioObjectID), "one input stream expected, got %u bytes", got);
-    Get(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput, 0, NULL, streams + 1, sizeof(streams) - sizeof(AudioObjectID), &got);
-    CHECK(got == 0, "no output streams expected, got %u bytes", got);
+    Get(dev, kAudioDevicePropertyStreams, mine, 0, NULL, streams, sizeof(streams), &got);
+    CHECK(got == sizeof(AudioObjectID), "%s: one stream expected, got %u bytes", spec->name, got);
+    AudioObjectID wrong[4] = { 0 };
+    Get(dev, kAudioDevicePropertyStreams, other, 0, NULL, wrong, sizeof(wrong), &got);
+    CHECK(got == 0, "%s: no streams expected in the other direction, got %u bytes", spec->name, got);
+    Get(dev, kAudioDevicePropertyStreams, G, 0, NULL, wrong, sizeof(wrong), &got);
+    CHECK(got == sizeof(AudioObjectID) && wrong[0] == streams[0], "%s: global stream list", spec->name);
 
     Get(dev, kAudioObjectPropertyControlList, G, 0, NULL, ranges, sizeof(ranges), &got);
-    CHECK(got == 0, "no controls expected");
+    CHECK(got == 0, "%s: no controls expected", spec->name);
     return streams[0];
 }
 
-static void TestStream(AudioObjectID dev, AudioObjectID stream)
+static void TestStream(const DeviceSpec* spec, AudioObjectID dev, AudioObjectID stream)
 {
     const AudioObjectPropertyScope G = kAudioObjectPropertyScopeGlobal;
-    CHECK(GetU32(stream, kAudioObjectPropertyClass, G) == kAudioStreamClassID, "stream class");
-    CHECK(GetU32(stream, kAudioObjectPropertyOwner, G) == dev, "stream owner");
-    CHECK(GetU32(stream, kAudioStreamPropertyDirection, G) == 1, "stream must be input");
-    CHECK(GetU32(stream, kAudioStreamPropertyTerminalType, G) == kAudioStreamTerminalTypeMicrophone, "terminal type");
-    CHECK(GetU32(stream, kAudioStreamPropertyStartingChannel, G) == 1, "starting channel");
-    CHECK(GetU32(stream, kAudioStreamPropertyIsActive, G) == 1, "stream active");
+    CHECK(GetU32(stream, kAudioObjectPropertyClass, G) == kAudioStreamClassID, "%s: stream class", spec->name);
+    CHECK(GetU32(stream, kAudioObjectPropertyOwner, G) == dev, "%s: stream owner", spec->name);
+    CHECK(GetU32(stream, kAudioStreamPropertyDirection, G) == (spec->isInput ? 1u : 0u), "%s: stream direction", spec->name);
+    UInt32 terminal = spec->isInput ? kAudioStreamTerminalTypeMicrophone : kAudioStreamTerminalTypeLine;
+    CHECK(GetU32(stream, kAudioStreamPropertyTerminalType, G) == terminal, "%s: terminal type", spec->name);
+    CHECK(GetU32(stream, kAudioStreamPropertyStartingChannel, G) == 1, "%s: starting channel", spec->name);
+    CHECK(GetU32(stream, kAudioStreamPropertyIsActive, G) == 1, "%s: stream active", spec->name);
 
     AudioStreamBasicDescription f;
     Get(stream, kAudioStreamPropertyVirtualFormat, G, 0, NULL, &f, sizeof(f), NULL);
     CHECK(f.mSampleRate == 48000.0 && f.mChannelsPerFrame == 2 && f.mBitsPerChannel == 32 &&
           f.mFormatID == kAudioFormatLinearPCM && (f.mFormatFlags & kAudioFormatFlagIsFloat) &&
-          f.mBytesPerFrame == 8, "virtual format");
+          f.mBytesPerFrame == 8, "%s: virtual format", spec->name);
 
     AudioStreamRangedDescription rd[2];
     UInt32 got = 0;
     Get(stream, kAudioStreamPropertyAvailablePhysicalFormats, G, 0, NULL, rd, sizeof(rd), &got);
-    CHECK(got == sizeof(AudioStreamRangedDescription), "one physical format expected");
+    CHECK(got == sizeof(AudioStreamRangedDescription), "%s: one physical format expected", spec->name);
 
     // IsActive is the only settable property.
     AudioObjectPropertyAddress a = Addr(kAudioStreamPropertyIsActive, G);
     Boolean settable = false;
     D->IsPropertySettable(gDriver, stream, 0, &a, &settable);
-    CHECK(settable, "IsActive must be settable");
+    CHECK(settable, "%s: IsActive must be settable", spec->name);
     UInt32 off = 0, on = 1;
     int before = gPropertiesChangedCalls;
-    CHECK(D->SetPropertyData(gDriver, stream, 0, &a, 0, NULL, sizeof(off), &off) == 0, "deactivate stream");
-    CHECK(GetU32(stream, kAudioStreamPropertyIsActive, G) == 0, "stream inactive");
-    CHECK(gPropertiesChangedCalls == before + 1, "PropertiesChanged not sent");
+    CHECK(D->SetPropertyData(gDriver, stream, 0, &a, 0, NULL, sizeof(off), &off) == 0, "%s: deactivate stream", spec->name);
+    CHECK(GetU32(stream, kAudioStreamPropertyIsActive, G) == 0, "%s: stream inactive", spec->name);
+    CHECK(gPropertiesChangedCalls == before + 1, "%s: PropertiesChanged not sent", spec->name);
     D->SetPropertyData(gDriver, stream, 0, &a, 0, NULL, sizeof(on), &on);
 
     a = Addr(kAudioStreamPropertyVirtualFormat, G);
     D->IsPropertySettable(gDriver, stream, 0, &a, &settable);
-    CHECK(!settable, "format must not be settable");
+    CHECK(!settable, "%s: format must not be settable", spec->name);
 }
 
-static void TestIO(AudioObjectID dev, AudioObjectID stream)
+static void TestIO(const DeviceSpec* spec, AudioObjectID dev, AudioObjectID stream)
 {
-    CHECK(D->StartIO(gDriver, dev, 1) == 0, "StartIO");
-    CHECK(GetU32(dev, kAudioDevicePropertyDeviceIsRunning, kAudioObjectPropertyScopeGlobal) == 1, "running after StartIO");
+    const UInt32 op = spec->isInput ? kAudioServerPlugInIOOperationReadInput : kAudioServerPlugInIOOperationWriteMix;
+    const UInt32 wrongOp = spec->isInput ? kAudioServerPlugInIOOperationWriteMix : kAudioServerPlugInIOOperationReadInput;
+
+    CHECK(D->StartIO(gDriver, dev, 1) == 0, "%s: StartIO", spec->name);
+    CHECK(GetU32(dev, kAudioDevicePropertyDeviceIsRunning, kAudioObjectPropertyScopeGlobal) == 1, "%s: running", spec->name);
 
     Boolean willDo = false, inPlace = false;
-    D->WillDoIOOperation(gDriver, dev, 1, kAudioServerPlugInIOOperationReadInput, &willDo, &inPlace);
-    CHECK(willDo && inPlace, "ReadInput must be performed in place");
-    D->WillDoIOOperation(gDriver, dev, 1, kAudioServerPlugInIOOperationWriteMix, &willDo, &inPlace);
-    CHECK(!willDo, "an input device must not do WriteMix");
+    D->WillDoIOOperation(gDriver, dev, 1, op, &willDo, &inPlace);
+    CHECK(willDo && inPlace, "%s: must perform its IO operation in place", spec->name);
+    D->WillDoIOOperation(gDriver, dev, 1, wrongOp, &willDo, &inPlace);
+    CHECK(!willDo, "%s: must not perform the opposite operation", spec->name);
 
     Float64 sampleTime = -1;
     UInt64 hostTime = 0, seed = 0;
-    CHECK(D->GetZeroTimeStamp(gDriver, dev, 1, &sampleTime, &hostTime, &seed) == 0, "GetZeroTimeStamp");
-    CHECK(sampleTime >= 0 && seed != 0, "first time stamp");
+    CHECK(D->GetZeroTimeStamp(gDriver, dev, 1, &sampleTime, &hostTime, &seed) == 0, "%s: GetZeroTimeStamp", spec->name);
+    CHECK(sampleTime >= 0 && seed != 0, "%s: first time stamp", spec->name);
     UInt32 period = GetU32(dev, kAudioDevicePropertyZeroTimeStampPeriod, kAudioObjectPropertyScopeGlobal);
-    CHECK(sampleTime == 0 || ((UInt64)sampleTime % period) == 0, "sample time not on a period boundary");
+    CHECK(((UInt64)sampleTime % period) == 0, "%s: sample time not on a period boundary", spec->name);
 
     // After 0.4 s (more than one 341 ms period) the time stamp must move on.
     usleep(400000);
     Float64 later = -1;
     UInt64 laterHost = 0;
     D->GetZeroTimeStamp(gDriver, dev, 1, &later, &laterHost, &seed);
-    CHECK(later >= sampleTime + period && laterHost > hostTime, "time stamp did not advance (%.0f -> %.0f)", sampleTime, later);
+    CHECK(later >= sampleTime + period && laterHost > hostTime, "%s: time stamp did not advance (%.0f -> %.0f)",
+          spec->name, sampleTime, later);
 
     enum { kFrames = 512 };
     Float32 buffer[kFrames * 2];
-    for (int i = 0; i < kFrames * 2; ++i) { buffer[i] = 1.0f; }
+    for (int i = 0; i < kFrames * 2; ++i) { buffer[i] = 0.25f; }
     AudioServerPlugInIOCycleInfo cycle;
     memset(&cycle, 0, sizeof(cycle));
     cycle.mNominalIOBufferFrameSize = kFrames;
-    CHECK(D->BeginIOOperation(gDriver, dev, 1, kAudioServerPlugInIOOperationReadInput, kFrames, &cycle) == 0, "BeginIO");
-    CHECK(D->DoIOOperation(gDriver, dev, stream, 1, kAudioServerPlugInIOOperationReadInput, kFrames, &cycle, buffer, NULL) == 0, "DoIO");
-    CHECK(D->EndIOOperation(gDriver, dev, 1, kAudioServerPlugInIOOperationReadInput, kFrames, &cycle) == 0, "EndIO");
-    int nonZero = 0;
-    for (int i = 0; i < kFrames * 2; ++i) { nonZero += buffer[i] != 0.0f; }
-    CHECK(nonZero == 0, "input is not silent: %d non-zero samples", nonZero);
+    CHECK(D->BeginIOOperation(gDriver, dev, 1, op, kFrames, &cycle) == 0, "%s: BeginIO", spec->name);
+    CHECK(D->DoIOOperation(gDriver, dev, stream, 1, op, kFrames, &cycle, buffer, NULL) == 0, "%s: DoIO", spec->name);
+    CHECK(D->EndIOOperation(gDriver, dev, 1, op, kFrames, &cycle) == 0, "%s: EndIO", spec->name);
+    if (spec->isInput) {
+        int nonZero = 0;
+        for (int i = 0; i < kFrames * 2; ++i) { nonZero += buffer[i] != 0.0f; }
+        CHECK(nonZero == 0, "%s: input is not silent: %d non-zero samples", spec->name, nonZero);
+    }
 
-    CHECK(D->StopIO(gDriver, dev, 1) == 0, "StopIO");
-    CHECK(GetU32(dev, kAudioDevicePropertyDeviceIsRunning, kAudioObjectPropertyScopeGlobal) == 0, "stopped after StopIO");
+    CHECK(D->StopIO(gDriver, dev, 1) == 0, "%s: StopIO", spec->name);
+    CHECK(GetU32(dev, kAudioDevicePropertyDeviceIsRunning, kAudioObjectPropertyScopeGlobal) == 0, "%s: stopped", spec->name);
+}
+
+// Both devices must share one timeline: that is what lets the stage 1.3 ring
+// line up a writer on the sink with a reader on the input.
+static void TestSharedTimeline(AudioObjectID a, AudioObjectID b)
+{
+    D->StartIO(gDriver, a, 1);
+    D->StartIO(gDriver, b, 2);
+    Float64 ta = -1, tb = -1;
+    UInt64 ha = 0, hb = 0, seed = 0;
+    D->GetZeroTimeStamp(gDriver, a, 1, &ta, &ha, &seed);
+    D->GetZeroTimeStamp(gDriver, b, 2, &tb, &hb, &seed);
+    // Allow for a period boundary falling between the two calls.
+    UInt32 period = GetU32(a, kAudioDevicePropertyZeroTimeStampPeriod, kAudioObjectPropertyScopeGlobal);
+    CHECK(ta == tb || ta + period == tb, "devices disagree on sample time: %.0f vs %.0f", ta, tb);
+    D->StopIO(gDriver, a, 1);
+    D->StopIO(gDriver, b, 2);
 }
 
 int main(int argc, char** argv)
@@ -342,12 +400,16 @@ int main(int argc, char** argv)
 
     CHECK(D->Initialize(gDriver, &gHost) == 0, "Initialize");
 
-    AudioObjectID dev = kAudioObjectUnknown;
-    TestPlugIn(&dev);
-    if (dev != kAudioObjectUnknown) {
-        AudioObjectID stream = TestDevice(dev);
-        TestStream(dev, stream);
-        TestIO(dev, stream);
+    AudioObjectID devices[kSpecCount];
+    TestPlugIn(devices);
+    for (UInt32 i = 0; i < kSpecCount; ++i) {
+        if (devices[i] == kAudioObjectUnknown) { continue; }
+        AudioObjectID stream = TestDevice(&kSpecs[i], devices[i]);
+        TestStream(&kSpecs[i], devices[i], stream);
+        TestIO(&kSpecs[i], devices[i], stream);
+    }
+    if (devices[0] != kAudioObjectUnknown && devices[1] != kAudioObjectUnknown) {
+        TestSharedTimeline(devices[0], devices[1]);
     }
     D->Release(gDriver);
 

@@ -93,6 +93,8 @@ A hidden device is not included in the regular device list and cannot be a defau
 
 The devices have no volume or mute controls: levels belong to the app.
 
+**Result (November 2026):** both devices are published. The fake host passes 474 checks, including a shared timeline for the two devices and a deliberately broken build (sink not hidden) that the tests catch. On macOS 15.8.3, "Audio Mixer Out" is listed by the system and in System Information, "Audio Mixer Sink" is not, both are found by UID, and both run I/O at about 48,000 frames per second. The input still delivers silence; the ring buffer comes in step 1.3.
+
 ### 1.3 I/O (1–2 days)
 
 - **One timeline** for both devices: both produce timestamps from `mach_absolute_time()` with a common origin set when I/O first starts. The timestamp period equals the ring length (the header requires at least 10,923 frames).
