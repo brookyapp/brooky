@@ -76,6 +76,8 @@ The result is recorded in the [design, §5](design.md#5-a-virtual-device-without
 
 Releases for users are signed with Developer ID and notarized in any case; the question is only how to develop before then.
 
+**Result (November 2026):** option 1 works. On macOS 15.8.3 (Apple Silicon) the ad-hoc signed probe driver loads, "Audio Mixer Out" appears as a 2-channel 48 kHz virtual input, and a client capturing from it receives about 48,000 frames per second of silence. The fake host passes all 245 checks. Development continues with ad-hoc signing.
+
 ### 1.2 Objects and properties (2–3 days)
 
 The driver publishes:

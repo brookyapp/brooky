@@ -189,7 +189,9 @@ The alternative is an `SMAppService` daemon: also supported, but it adds a Login
 
 **Dynamic devices without a password.** Splitwave keeps the list of virtual devices in a root-owned configuration file that the driver reads: adding a device needs neither a password nor a `coreaudiod` restart. Not needed for v1 with one fixed stereo input, but worth planning for a multichannel DAW output.
 
-**Signing.** Apple does not publish explicit signing requirements for HAL plug-ins. OpenConnct states that a plug-in without Developer ID is silently not loaded; reports for older systems differ. Plan: Developer ID + hardened runtime + notarized DMG for releases; verify during the PoC whether an ad-hoc build loads at least locally for development.
+**Signing.** Apple does not publish explicit signing requirements for HAL plug-ins, and reports differ (OpenConnct states that a plug-in without Developer ID is silently not loaded). Verified in stage 1.1 on macOS 15.8.3 (Apple Silicon): a locally built, **ad-hoc signed** driver with the hardened runtime, installed into `/Library/Audio/Plug-Ins/HAL`, **is loaded** by `coreaudiod` in its own helper process ("Core Audio Driver (AudioMixer.driver)"), even though Gatekeeper (`spctl`) rejects the bundle. The device appears system-wide and runs I/O at 48 kHz. So development needs no paid Apple account.
+
+Not verified: a downloaded, quarantined ad-hoc bundle on another machine, and other macOS versions. Releases are still signed with Developer ID and notarized, so that users never depend on this.
 
 **Driver sandbox.** The plug-in cannot call the client HAL API, can only write to temporary directories, and can only use Mach services declared in `AudioServerPlugIn_MachServices` ([QA1811](https://developer.apple.com/library/archive/qa/qa1811/_index.html)). The "hidden output + visible input" scheme needs no IPC at all, so this restriction does not affect us.
 
@@ -233,6 +235,6 @@ Stages 0–1 are detailed in the [roadmap](roadmap.md).
 
 ## 9. Open questions
 
-- **Apple Developer Program ($99/year)** — needed for Developer ID signing and notarization. To be verified in the PoC how strictly it is required for the plug-in to load (see §5).
+- **Apple Developer Program ($99/year)** — needed for Developer ID signing and notarization of releases. Not needed for development: an ad-hoc signed driver loads locally (see §5).
 - **Name** of the app and the virtual device.
 - **Pan law** and how a mono microphone sits in the stereo mix.
