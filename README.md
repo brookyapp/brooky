@@ -2,7 +2,7 @@
 
 An open-source mixer for macOS (in design): several physical audio sources → channel selection and mixing → a virtual audio input for Zoom, OBS, DAWs and any other app.
 
-**Status: design.** There is no application code yet. See the [design](docs/design.md) and the [roadmap](docs/roadmap.md).
+**Status: early development.** The virtual-device driver works as a loopback (stage 1); there is no mixer or app yet. See the [design](docs/design.md) and the [roadmap](docs/roadmap.md).
 
 ## Why
 
@@ -31,6 +31,24 @@ Key findings so far:
 - The hard parts are device synchronization, latency and recovery after disconnects — not the mixing arithmetic.
 
 All code in this repository is original. Other projects are studied for ideas only; their code, texts and interfaces are not copied.
+
+## Building
+
+Requires macOS 14+ and Xcode 26 command-line tools.
+
+```bash
+make driver        # build/AudioMixer.driver (universal)
+make test-driver   # run the driver against a fake Core Audio host, no install needed
+make probe         # build/probe: end-to-end loop test of the installed driver
+```
+
+Installing the development driver needs an administrator password and briefly restarts Core Audio:
+
+```bash
+make install-driver     # ad-hoc sign, copy to /Library/Audio/Plug-Ins/HAL, restart coreaudiod
+build/probe 10          # play into the hidden sink, record "Audio Mixer Out", compare bit by bit
+make uninstall-driver
+```
 
 ## License
 

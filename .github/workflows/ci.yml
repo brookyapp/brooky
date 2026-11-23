@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build driver and tools
+        run: make driver probe
+      - name: Test driver against the fake host
+        run: make test-driver
+      - name: Ad-hoc sign
+        run: make sign

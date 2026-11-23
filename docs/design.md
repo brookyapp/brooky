@@ -67,6 +67,7 @@ The README states this under Known limitations: panning and separate buses are n
 | Ring fill target of 1536 frames (32 ms at 48 kHz) | Target derived from device buffer sizes, aiming at 256–512 frames (5–11 ms) | 32 ms per device is a lot for a musician |
 | 48 kHz everywhere | Session rate is selectable; the driver supports several rates (see §4) | Requirement: any sample rate |
 | No monitoring | A separate Monitor bus to any output device | Hear your own mix |
+| Silence after a stale writer via a 200 ms timer | Every ring slot is tagged with its sample time; a frame is returned only if its tag matches | Also covers never-written and overwritten frames, and needs no timer |
 | Level via the microphone's hardware gain | Kept as an option for microphones; never touched on the HX | HX levels are set in the unit itself |
 
 ## 3. Architecture

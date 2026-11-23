@@ -99,14 +99,15 @@ The devices have no volume or mute controls: levels belong to the app.
 
 - **One timeline** for both devices: both produce timestamps from `mach_absolute_time()` with a common origin set when I/O first starts. The timestamp period equals the ring length (the header requires at least 10,923 frames).
 - **Ring** of 16,384 frames × 2 channels (≈ 341 ms at 48 kHz), indexed by sample time modulo length.
-- **Write** (hidden output): frames are stored by their sample time; the time of the last write and the end of the written range are recorded.
-- **Read** (input): returns frames by sample time. **Silence** when:
-  - the writer has been silent for more than 200 ms (the app crashed or stopped);
-  - the requested frame has not been written yet or has already been overwritten.
+- **Write** (hidden output): each frame is stored at its output sample time, and its slot is **tagged with that sample time**.
+- **Read** (input): returns the frame for the requested input sample time only if the slot's tag matches. **Silence** otherwise — the frame was never written, was already overwritten, or the writer stopped or crashed.
 
-  The second condition is an improvement over OpenConnct: without it, the input can return garbage from stale ring contents at startup or after a pause.
-- The ring is zeroed when I/O first starts.
+  The tags make a separate "writer is stale" timer unnecessary: once the input's time passes the last written frame, tags stop matching. They also rule out garbage from stale ring contents at startup or after a pause.
+- Writer and reader run on different IO threads. Each slot works as a small sequence lock (invalidate tag → write samples → publish tag; the reader checks the tag before and after copying), so a reader never gets a torn frame with L and R from different moments.
+- The ring is cleared when the driver initializes.
 - On the I/O path: no allocation, locks, logging or CF calls.
+
+**Result (November 2026):** implemented as above. The loop latency through the real HAL is 1,024 frames (21.3 ms) with the default 512-frame buffers: one buffer of output lead plus one of input lag.
 
 ### 1.4 Fake host `hal-harness` (1 day)
 
@@ -116,19 +117,22 @@ Checks:
 
 - every declared property is readable with correct data sizes; unknown properties are rejected properly;
 - the hidden output is absent from the default device list and can be found by UID;
-- writing a ramp into the output → reading from the input → **bit-exact match**;
-- wraparound at the end of the ring;
-- a stale writer → zeros after 200 ms;
-- reading frames that were never written → zeros.
+- writing into the output → reading from the input at the same sample time → **bit-exact match**;
+- reading with an offset, wraparound at the end of the ring, overwritten frames → silence;
+- frames after the last write (a stopped writer) and never-written frames → silence;
+- a stream written in 512-frame blocks and read in 333-frame blocks matches exactly;
+- writer and reader on separate threads, including reads at the very edge of the ring: every frame is exact or silent, **never torn**. A build without the reader's second tag check produces hundreds of torn frames per run, so the test does catch the race.
+
+**Result (November 2026):** 582 checks pass, repeatably.
 
 ### 1.5 `probe` utility and installation (1–2 days)
 
 - `scripts/install-driver-dev.sh`: build → sign (method from step 1.1) → `sudo` copy into `/Library/Audio/Plug-Ins/HAL` → `sudo killall coreaudiod`. Plus a matching uninstall script.
-- `probe` (C++ CLI):
-  - finds the hidden output by UID and writes a test signal into it (a pseudo-random sequence and a 997 Hz sine);
-  - records from "Audio Mixer Out" at the same time;
-  - finds the offset by correlation and compares samples bit by bit;
-  - prints: match result, loop latency in frames and ms, actual rate (frames per 10 s).
+- `probe` (C CLI, `make probe`):
+  - finds the hidden output by UID and plays a pseudo-random stereo signal into it, derived from the frame index;
+  - records from "Audio Mixer Out" at the same time and checks every frame as it arrives, using the two devices' shared sample time to line them up — no correlation search, constant memory for runs of any length;
+  - prints bit-exact / dropped / wrong frames, loop latency in frames and ms, and the actual input rate;
+  - `probe --listen` only records and reports anything non-silent.
 
 ### 1.6 Manual checks (0.5 day)
 
@@ -141,6 +145,13 @@ Checks:
 | `probe` killed mid-write (`kill -9`) | Within ≤ 200 ms the input returns silence, no looping audio |
 | `sudo killall coreaudiod` while `probe` runs | The device comes back; `probe` reconnects and writes again |
 | 30 minutes of continuous `probe` | Bit-exact match, latency does not grow |
+
+**Results so far (November 2026, macOS 15.8.3):**
+
+- 30 minutes of `probe 1800`: 86,400,512 frames compared, **all bit-exact**, 0 dropped, 0 wrong; input rate 48,000.3 frames/s; loop latency 1,024 frames at the start and nothing dropped afterwards.
+- `probe` killed with `kill -9` mid-write, then `probe --listen`: the input is silent, no looping audio.
+- System Information lists "Audio Mixer Out" (2 channels, 48 kHz, Virtual); the sink is not listed.
+- Still to check by hand: Audio MIDI Setup, System Settings, QuickTime, Zoom, and a `coreaudiod` restart while `probe` runs.
 
 ### Done when
 

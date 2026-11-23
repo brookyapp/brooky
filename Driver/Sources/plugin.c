@@ -9,8 +9,8 @@
 // devices are not listed by the HAL and cannot become a default device; the
 // app finds the sink by its UID.
 //
-// Stage 1.2: the input still delivers silence and the sink discards what it
-// receives. The shared ring buffer that connects them comes in stage 1.3.
+// Whatever is played into the sink comes out of the input: both devices share
+// one ring buffer and one timeline (see "Ring buffer" below).
 //
 // This code runs inside the Core Audio server. A crash here takes audio down
 // for the whole machine, so the driver stays small: no DSP, no dependencies,
@@ -114,6 +114,81 @@ static Boolean                  gStreamActive[kDeviceCount];   // set in AM_Init
 // so that devices added later count sample time from the same instant.
 static UInt64                   gAnchorHostTime = 0;
 static Float64                  gHostTicksPerFrame = 0.0;
+
+#pragma mark - Ring buffer
+//
+// The sink writes its mix here and the input reads it back. Both devices count
+// sample time on one shared timeline, so the frame written for sample time T
+// is exactly the frame the input asks for at T. No pointers are exchanged.
+//
+// Every slot is tagged with the sample time it holds. The reader returns a
+// frame only if its tag equals the requested sample time. Anything else —
+// never written, already overwritten, or left over after the app stopped
+// writing or crashed — reads as silence. A stopped writer therefore needs no
+// timer: as soon as the input's time moves past the last written frame, the
+// tags stop matching.
+//
+// The writer (sink IO thread) and the reader (input IO thread) run
+// concurrently. Each slot acts as a small sequence lock: the writer
+// invalidates the tag, writes the samples and publishes the new tag; the
+// reader checks the tag before and after copying and drops the frame if it
+// changed in between.
+
+#define kRingFrames         kZeroTimeStampPeriod
+#define kRingMask           (kRingFrames - 1u)
+#define kEmptySlot          ((SInt64)-1)
+
+_Static_assert((kRingFrames & kRingMask) == 0, "ring length must be a power of two");
+
+static Float32              gRingSamples[kRingFrames * kChannelCount];
+static _Atomic(SInt64)      gRingTags[kRingFrames];
+
+// Not realtime: called from Initialize.
+static void AM_RingReset(void)
+{
+    for (UInt32 i = 0; i < kRingFrames; ++i) {
+        atomic_store_explicit(&gRingTags[i], kEmptySlot, memory_order_relaxed);
+    }
+    memset(gRingSamples, 0, sizeof(gRingSamples));
+    atomic_thread_fence(memory_order_seq_cst);
+}
+
+static inline UInt32 AM_RingSlot(SInt64 inSampleTime)
+{
+    return (UInt32)((UInt64)inSampleTime & kRingMask);
+}
+
+// Realtime.
+static void AM_RingWrite(SInt64 inSampleTime, const Float32* inFrames, UInt32 inCount)
+{
+    for (UInt32 i = 0; i < inCount; ++i) {
+        const SInt64 time = inSampleTime + (SInt64)i;
+        const UInt32 slot = AM_RingSlot(time);
+        atomic_store_explicit(&gRingTags[slot], kEmptySlot, memory_order_relaxed);
+        atomic_thread_fence(memory_order_release);
+        memcpy(&gRingSamples[slot * kChannelCount], &inFrames[i * kChannelCount], kBytesPerFrame);
+        atomic_store_explicit(&gRingTags[slot], time, memory_order_release);
+    }
+}
+
+// Realtime.
+static void AM_RingRead(SInt64 inSampleTime, Float32* outFrames, UInt32 inCount)
+{
+    for (UInt32 i = 0; i < inCount; ++i) {
+        const SInt64 time = inSampleTime + (SInt64)i;
+        const UInt32 slot = AM_RingSlot(time);
+        Float32* dst = &outFrames[i * kChannelCount];
+
+        if (atomic_load_explicit(&gRingTags[slot], memory_order_acquire) == time) {
+            memcpy(dst, &gRingSamples[slot * kChannelCount], kBytesPerFrame);
+            atomic_thread_fence(memory_order_acquire);
+            if (atomic_load_explicit(&gRingTags[slot], memory_order_relaxed) == time) {
+                continue;
+            }
+        }
+        memset(dst, 0, kBytesPerFrame);
+    }
+}
 
 static UInt32 AM_DeviceIndex(const AMDevice* inDevice)
 {
@@ -456,6 +531,7 @@ static OSStatus AM_Initialize(AudioServerPlugInDriverRef inDriver, AudioServerPl
     AM_CHECK_DRIVER(inDriver);
     gHost = inHost;
     AM_InitTimebase();
+    AM_RingReset();
     pthread_mutex_lock(&gStateMutex);
     for (UInt32 i = 0; i < kDeviceCount; ++i) { gStreamActive[i] = true; }
     pthread_mutex_unlock(&gStateMutex);
@@ -675,17 +751,21 @@ static OSStatus AM_BeginIOOperation(AudioServerPlugInDriverRef inDriver, AudioOb
     return kAudioHardwareNoError;
 }
 
-// Realtime. Stage 1.2: the input delivers silence; the sink discards its mix.
+// Realtime. The sink stores its mix in the ring at the cycle's output time;
+// the input reads the ring at the cycle's input time.
 static OSStatus AM_DoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID,
                                  AudioObjectID inStreamObjectID, UInt32 inClientID, UInt32 inOperationID,
                                  UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo,
                                  void* ioMainBuffer, void* ioSecondaryBuffer)
 {
-    (void)inDeviceObjectID; (void)inStreamObjectID; (void)inClientID; (void)inIOCycleInfo; (void)ioSecondaryBuffer;
+    (void)inDeviceObjectID; (void)inStreamObjectID; (void)inClientID; (void)ioSecondaryBuffer;
     AM_CHECK_DRIVER(inDriver);
+    if (ioMainBuffer == NULL || inIOCycleInfo == NULL) { return kAudioHardwareIllegalOperationError; }
 
-    if (inOperationID == kAudioServerPlugInIOOperationReadInput && ioMainBuffer != NULL) {
-        memset(ioMainBuffer, 0, (size_t)inIOBufferFrameSize * kBytesPerFrame);
+    if (inOperationID == kAudioServerPlugInIOOperationWriteMix) {
+        AM_RingWrite((SInt64)inIOCycleInfo->mOutputTime.mSampleTime, (const Float32*)ioMainBuffer, inIOBufferFrameSize);
+    } else if (inOperationID == kAudioServerPlugInIOOperationReadInput) {
+        AM_RingRead((SInt64)inIOCycleInfo->mInputTime.mSampleTime, (Float32*)ioMainBuffer, inIOBufferFrameSize);
     }
     return kAudioHardwareNoError;
 }

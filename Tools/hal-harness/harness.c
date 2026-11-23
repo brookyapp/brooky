@@ -5,6 +5,8 @@
 
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -374,6 +376,190 @@ static void TestSharedTimeline(AudioObjectID a, AudioObjectID b)
     D->StopIO(gDriver, b, 2);
 }
 
+#pragma mark - Loopback
+
+typedef struct {
+    AudioObjectID out, outStream, sink, sinkStream;
+    UInt32 ringFrames;
+} Loop;
+
+// One IO cycle on a device at a given sample time, the way the host does it.
+static OSStatus Cycle(AudioObjectID dev, AudioObjectID stream, UInt32 op, SInt64 time, Float32* frames, UInt32 count)
+{
+    AudioServerPlugInIOCycleInfo cycle;
+    memset(&cycle, 0, sizeof(cycle));
+    cycle.mNominalIOBufferFrameSize = count;
+    cycle.mInputTime.mSampleTime = (Float64)time;
+    cycle.mOutputTime.mSampleTime = (Float64)time;
+    cycle.mInputTime.mFlags = cycle.mOutputTime.mFlags = kAudioTimeStampSampleTimeValid;
+    D->BeginIOOperation(gDriver, dev, 1, op, count, &cycle);
+    OSStatus st = D->DoIOOperation(gDriver, dev, stream, 1, op, count, &cycle, frames, NULL);
+    D->EndIOOperation(gDriver, dev, 1, op, count, &cycle);
+    return st;
+}
+
+static void Write(const Loop* l, SInt64 time, Float32* frames, UInt32 count)
+{
+    CHECK(Cycle(l->sink, l->sinkStream, kAudioServerPlugInIOOperationWriteMix, time, frames, count) == 0, "WriteMix");
+}
+
+static void Read(const Loop* l, SInt64 time, Float32* frames, UInt32 count)
+{
+    for (UInt32 i = 0; i < count * 2; ++i) { frames[i] = -99.0f; }   // must be overwritten
+    CHECK(Cycle(l->out, l->outStream, kAudioServerPlugInIOOperationReadInput, time, frames, count) == 0, "ReadInput");
+}
+
+// A distinct, reproducible value for every (sample time, channel): a reader
+// can tell which frame it got and whether L and R came from the same frame.
+static Float32 Signal(SInt64 time, UInt32 channel)
+{
+    return (Float32)(time % 1000003) * 0.001f + (channel ? 0.5f : 0.0f) + 1.0f;
+}
+
+static void Fill(Float32* frames, SInt64 time, UInt32 count)
+{
+    for (UInt32 i = 0; i < count; ++i) {
+        frames[2 * i] = Signal(time + i, 0);
+        frames[2 * i + 1] = Signal(time + i, 1);
+    }
+}
+
+// Counts frames equal to Signal(time) and frames that are silent.
+static void Classify(const Float32* frames, SInt64 time, UInt32 count, UInt32* exact, UInt32* silent)
+{
+    *exact = 0; *silent = 0;
+    for (UInt32 i = 0; i < count; ++i) {
+        const Float32 l = frames[2 * i], r = frames[2 * i + 1];
+        if (l == Signal(time + i, 0) && r == Signal(time + i, 1)) { (*exact)++; }
+        else if (l == 0.0f && r == 0.0f) { (*silent)++; }
+    }
+}
+
+enum { kBlock = 512 };
+
+static void TestLoopbackBasics(const Loop* l)
+{
+    Float32 w[kBlock * 2], r[kBlock * 2];
+    UInt32 exact, silent;
+
+    // Written frames come back bit-exact at the same sample time.
+    const SInt64 t = 100000;
+    Fill(w, t, kBlock);
+    Write(l, t, w, kBlock);
+    Read(l, t, r, kBlock);
+    CHECK(memcmp(w, r, sizeof(w)) == 0, "loopback is not bit-exact");
+
+    // Reading half a block early: the unwritten half is silent.
+    Read(l, t - kBlock / 2, r, kBlock);
+    Classify(r, t - kBlock / 2, kBlock, &exact, &silent);
+    CHECK(silent == kBlock / 2 && exact == kBlock / 2, "offset read: %u exact, %u silent", exact, silent);
+    CHECK(memcmp(r + kBlock, w, sizeof(w) / 2) == 0, "offset read returned wrong samples");
+
+    // Frames nobody wrote are silent, including the block right after the last
+    // write: that is what a stopped or crashed app looks like to the input.
+    Read(l, t + kBlock, r, kBlock);
+    Classify(r, t + kBlock, kBlock, &exact, &silent);
+    CHECK(silent == kBlock, "frames after the last write: %u silent", silent);
+
+    // Overwritten one ring length later: the old time now reads as silence,
+    // the new time reads back exactly.
+    const SInt64 t2 = t + l->ringFrames;
+    Fill(w, t2, kBlock);
+    Write(l, t2, w, kBlock);
+    Read(l, t, r, kBlock);
+    Classify(r, t, kBlock, &exact, &silent);
+    CHECK(silent == kBlock, "overwritten frames: %u silent", silent);
+    Read(l, t2, r, kBlock);
+    CHECK(memcmp(w, r, sizeof(w)) == 0, "rewritten block is not bit-exact");
+
+    // Across the end of the ring.
+    const SInt64 t3 = (SInt64)l->ringFrames * 7 - kBlock / 3;
+    Fill(w, t3, kBlock);
+    Write(l, t3, w, kBlock);
+    Read(l, t3, r, kBlock);
+    CHECK(memcmp(w, r, sizeof(w)) == 0, "wraparound is not bit-exact");
+}
+
+// Writer and reader use different block sizes, as different clients will.
+static void TestLoopbackStream(const Loop* l)
+{
+    enum { kWriteBlock = 512, kReadBlock = 333, kTotal = 30 * kWriteBlock };   // fits in the ring
+    static Float32 w[kWriteBlock * 2], r[kReadBlock * 2];
+    const SInt64 start = 5000000;
+    for (SInt64 t = start; t < start + kTotal; t += kWriteBlock) {
+        Fill(w, t, kWriteBlock);
+        Write(l, t, w, kWriteBlock);
+    }
+    UInt32 bad = 0;
+    for (SInt64 t = start; t + kReadBlock <= start + kTotal; t += kReadBlock) {
+        UInt32 exact, silent;
+        Read(l, t, r, kReadBlock);
+        Classify(r, t, kReadBlock, &exact, &silent);
+        bad += kReadBlock - exact;
+    }
+    CHECK(bad == 0, "stream with mixed block sizes: %u frames wrong", bad);
+}
+
+// Writer and reader on separate threads, like the sink and input IO threads.
+// Near the ring's edge frames get overwritten while they are being read; every
+// frame must then be either the exact frame or silence, never a torn mix.
+typedef struct {
+    const Loop* loop;
+    _Atomic(SInt64) written;   // end of the last completed write
+    _Atomic(int) stop;
+} Race;
+
+static void* RaceWriter(void* arg)
+{
+    Race* race = arg;
+    Float32 w[kBlock * 2];
+    SInt64 t = 10000000;
+    while (!atomic_load(&race->stop)) {
+        Fill(w, t, kBlock);
+        Cycle(race->loop->sink, race->loop->sinkStream, kAudioServerPlugInIOOperationWriteMix, t, w, kBlock);
+        t += kBlock;
+        atomic_store(&race->written, t);
+    }
+    return NULL;
+}
+
+static void TestLoopbackRace(const Loop* l)
+{
+    Race race = { l, 0, 0 };
+    pthread_t writer;
+    pthread_create(&writer, NULL, RaceWriter, &race);
+
+    Float32 r[kBlock * 2];
+    UInt64 reads = 0, exactFrames = 0, silentFrames = 0, tornFrames = 0, safeMisses = 0;
+    for (int i = 0; i < 20000; ++i) {
+        const SInt64 written = atomic_load(&race.written);
+        if (written < 10000000 + 2 * (SInt64)l->ringFrames) { i--; continue; }
+
+        // Alternate between a safe distance and the very edge of the ring.
+        const Boolean edge = (i & 1) != 0;
+        const SInt64 lag = edge ? (SInt64)l->ringFrames : 4 * kBlock;
+        const SInt64 t = written - lag;
+        for (UInt32 k = 0; k < kBlock * 2; ++k) { r[k] = -99.0f; }
+        Cycle(l->out, l->outStream, kAudioServerPlugInIOOperationReadInput, t, r, kBlock);
+        UInt32 exact, silent;
+        Classify(r, t, kBlock, &exact, &silent);
+        exactFrames += exact; silentFrames += silent;
+        tornFrames += kBlock - exact - silent;
+        if (!edge) { safeMisses += kBlock - exact; }
+        reads++;
+    }
+    atomic_store(&race.stop, 1);
+    pthread_join(writer, NULL);
+
+    CHECK(tornFrames == 0, "race: %llu torn frames", (unsigned long long)tornFrames);
+    // Reads 2048 frames behind the writer should essentially always succeed;
+    // allow a little for a writer that laps the ring while we are descheduled.
+    CHECK(safeMisses < (UInt64)reads * kBlock / 200, "race: %llu frames lost at a safe distance", (unsigned long long)safeMisses);
+    printf("race: %llu reads, %llu exact, %llu silent, %llu torn frames\n",
+           (unsigned long long)reads, (unsigned long long)exactFrames,
+           (unsigned long long)silentFrames, (unsigned long long)tornFrames);
+}
+
 int main(int argc, char** argv)
 {
     if (argc != 2) {
@@ -410,6 +596,15 @@ int main(int argc, char** argv)
     }
     if (devices[0] != kAudioObjectUnknown && devices[1] != kAudioObjectUnknown) {
         TestSharedTimeline(devices[0], devices[1]);
+
+        Loop loop = { devices[0], kAudioObjectUnknown, devices[1], kAudioObjectUnknown, 0 };
+        UInt32 got = 0;
+        Get(loop.out, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, 0, NULL, &loop.outStream, sizeof(AudioObjectID), &got);
+        Get(loop.sink, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput, 0, NULL, &loop.sinkStream, sizeof(AudioObjectID), &got);
+        loop.ringFrames = GetU32(loop.out, kAudioDevicePropertyZeroTimeStampPeriod, kAudioObjectPropertyScopeGlobal);
+        TestLoopbackBasics(&loop);
+        TestLoopbackStream(&loop);
+        TestLoopbackRace(&loop);
     }
     D->Release(gDriver);
 

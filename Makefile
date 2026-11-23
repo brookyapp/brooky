@@ -2,6 +2,7 @@
 #
 #   make driver            build build/AudioMixer.driver (universal)
 #   make test-driver       run the driver against a fake Core Audio host
+#   make probe             build build/probe: end-to-end check of the installed driver
 #   make sign              sign the driver (SIGN_IDENTITY, default ad-hoc "-")
 #   make install-driver    sign, then install into /Library/Audio/Plug-Ins/HAL (sudo)
 #   make uninstall-driver  remove it again (sudo)
@@ -24,6 +25,7 @@ DRIVER  := $(BUILD)/$(DRIVER_NAME).driver
 DRIVER_BIN   := $(DRIVER)/Contents/MacOS/$(DRIVER_NAME)
 DRIVER_PLIST := $(DRIVER)/Contents/Info.plist
 HARNESS := $(BUILD)/hal-harness
+PROBE   := $(BUILD)/probe
 
 ARCH_FLAGS := $(foreach a,$(ARCHS),-arch $(a))
 CFLAGS := -std=c11 -Wall -Wextra -Werror -O2 -g \
@@ -32,9 +34,9 @@ FRAMEWORKS := -framework CoreAudio -framework CoreFoundation
 
 DRIVER_SOURCES := $(wildcard Driver/Sources/*.c)
 
-.PHONY: all driver test-driver sign install-driver uninstall-driver clean
+.PHONY: all driver test-driver probe sign install-driver uninstall-driver clean
 
-all: driver $(HARNESS)
+all: driver $(HARNESS) $(PROBE)
 
 driver: $(DRIVER_BIN) $(DRIVER_PLIST)
 
@@ -54,6 +56,11 @@ $(DRIVER)/Contents $(DRIVER)/Contents/MacOS:
 
 $(HARNESS): Tools/hal-harness/harness.c $(IDENTITY) | $(BUILD)
 	clang $(CFLAGS) $(FRAMEWORKS) -o $@ $<
+
+$(PROBE): Tools/probe/probe.c $(IDENTITY) | $(BUILD)
+	clang $(CFLAGS) $(FRAMEWORKS) -o $@ $<
+
+probe: $(PROBE)
 
 $(BUILD):
 	mkdir -p $@
