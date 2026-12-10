@@ -20,14 +20,20 @@ if [[ "$NAME" != *.driver || ! -f "$SOURCE/Contents/Info.plist" ]]; then
     exit 1
 fi
 
-codesign --verify --strict "$SOURCE"
-
 STAGE="$HAL_DIR/.$NAME.new"
 OLD="$HAL_DIR/.$NAME.old"
 rm -rf "$STAGE" "$OLD"
 ditto "$SOURCE" "$STAGE"
 chown -R root:wheel "$STAGE"
 chmod -R go-w "$STAGE"
+
+# Verify the root-owned copy, not the source: the source may sit in a
+# directory other users can write to, and could change after a check.
+if ! codesign --verify --strict "$STAGE"; then
+    rm -rf "$STAGE"
+    echo "error: $SOURCE has no valid signature; nothing was installed" >&2
+    exit 1
+fi
 
 if [[ -e "$HAL_DIR/$NAME" ]]; then
     mv "$HAL_DIR/$NAME" "$OLD"

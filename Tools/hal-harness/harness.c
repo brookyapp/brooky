@@ -231,6 +231,7 @@ static AudioObjectID TestDevice(const DeviceSpec* spec, AudioObjectID dev)
     CheckString(dev, kAudioObjectPropertyName, spec->name);
     CheckString(dev, kAudioDevicePropertyDeviceUID, spec->uid);
     CheckString(dev, kAudioDevicePropertyModelUID, spec->modelUID);
+    CheckString(dev, kAudioObjectPropertyFirmwareVersion, AM_DRIVER_VERSION);
     CHECK(GetU32(dev, kAudioDevicePropertyTransportType, G) == kAudioDeviceTransportTypeVirtual, "%s: transport", spec->name);
     CHECK(GetU32(dev, kAudioDevicePropertyDeviceIsAlive, G) == 1, "%s: alive", spec->name);
     CHECK(GetU32(dev, kAudioDevicePropertyDeviceIsRunning, G) == 0, "%s: running before StartIO", spec->name);
@@ -478,6 +479,25 @@ static void TestLoopbackBasics(const Loop* l)
     Write(l, t3, w, kBlock);
     Read(l, t3, r, kBlock);
     CHECK(memcmp(w, r, sizeof(w)) == 0, "wraparound is not bit-exact");
+
+    // Sample times just below zero occur right after the first StartIO. Run
+    // this last: it reuses slots the tests above have written.
+    const SInt64 t4 = -300;
+    Read(l, t4, r, kBlock);
+    Classify(r, t4, kBlock, &exact, &silent);
+    CHECK(silent == kBlock, "unwritten frames around time zero: %u silent", silent);
+    for (UInt32 i = 0; i < kBlock * 2; ++i) { w[i] = 0.125f + (Float32)i; }
+    Write(l, t4, w, kBlock);
+    Read(l, t4, r, kBlock);
+    CHECK(memcmp(w, r, sizeof(w)) == 0, "loopback across time zero is not bit-exact");
+
+    // Bit patterns must survive untouched, including negative zero and NaN.
+    const UInt32 patterns[4] = { 0x80000000u, 0x7FC00001u, 0x00000001u, 0xFF800000u };
+    for (UInt32 i = 0; i < kBlock * 2; ++i) { memcpy(&w[i], &patterns[i % 4], sizeof(Float32)); }
+    const SInt64 t5 = 300000;
+    Write(l, t5, w, kBlock);
+    Read(l, t5, r, kBlock);
+    CHECK(memcmp(w, r, sizeof(w)) == 0, "special bit patterns were altered");
 }
 
 // Writer and reader use different block sizes, as different clients will.

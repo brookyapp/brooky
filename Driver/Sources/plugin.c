@@ -23,6 +23,7 @@
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "Identity.h"
@@ -34,7 +35,7 @@
 #define kBytesPerFrame      (kChannelCount * (UInt32)sizeof(Float32))
 
 // Frames between successive zero time stamps. The header requires at least
-// 10923; a power of two also lets the stage 1.3 ring use it as its length.
+// 10923; a power of two also lets the ring use it as its length.
 #define kZeroTimeStampPeriod 16384u
 
 enum {
@@ -111,9 +112,11 @@ static UInt32                   gRunCount[kDeviceCount];
 static Boolean                  gStreamActive[kDeviceCount];   // set in AM_Initialize
 
 // One time origin for every device, set by the first StartIO and never reset,
-// so that devices added later count sample time from the same instant.
-static UInt64                   gAnchorHostTime = 0;
-static Float64                  gHostTicksPerFrame = 0.0;
+// so that devices started later count sample time from the same instant.
+// Never resetting it also means a sample time is never reused, so a frame left
+// in the ring can never be mistaken for a later one. Read on the IO threads.
+static _Atomic(UInt64)          gAnchorHostTime = 0;
+static Float64                  gHostTicksPerFrame = 0.0;   // set once in Initialize
 
 #pragma mark - Ring buffer
 //
@@ -129,18 +132,33 @@ static Float64                  gHostTicksPerFrame = 0.0;
 // tags stop matching.
 //
 // The writer (sink IO thread) and the reader (input IO thread) run
-// concurrently. Each slot acts as a small sequence lock: the writer
-// invalidates the tag, writes the samples and publishes the new tag; the
-// reader checks the tag before and after copying and drops the frame if it
-// changed in between.
+// concurrently and never block each other.
+//
+// A stereo Float32 frame is 8 bytes, so each frame is stored as one atomic
+// 64-bit word: a reader can never see a frame with L and R from different
+// moments. What it could see is a word that belongs to another sample time, so
+// each slot also acts as a small sequence lock: the writer invalidates the
+// tag, stores the frame and publishes the new tag; the reader checks the tag
+// before and after loading the frame and drops the frame if the tag changed.
+// The orderings follow Boehm, "Can seqlocks get along with programming
+// language memory models?" (2012).
+//
+// Length. A frame for time T is written about one writer buffer before T and
+// read about one reader buffer after T, and it is overwritten when the writer
+// reaches T + kRingFrames. The HAL limits IO buffers to 4096 frames, so even
+// the largest buffers on both sides leave thousands of frames of margin.
 
 #define kRingFrames         kZeroTimeStampPeriod
 #define kRingMask           (kRingFrames - 1u)
-#define kEmptySlot          ((SInt64)-1)
+
+// Never a valid sample time. Sample times can be slightly negative right after
+// the first StartIO, so -1 would not do.
+#define kEmptySlot          INT64_MIN
 
 _Static_assert((kRingFrames & kRingMask) == 0, "ring length must be a power of two");
+_Static_assert(kBytesPerFrame == sizeof(UInt64), "a frame must fit one atomic word");
 
-static Float32              gRingSamples[kRingFrames * kChannelCount];
+static _Atomic(UInt64)      gRingFrameWords[kRingFrames];
 static _Atomic(SInt64)      gRingTags[kRingFrames];
 
 // Not realtime: called from Initialize.
@@ -148,8 +166,8 @@ static void AM_RingReset(void)
 {
     for (UInt32 i = 0; i < kRingFrames; ++i) {
         atomic_store_explicit(&gRingTags[i], kEmptySlot, memory_order_relaxed);
+        atomic_store_explicit(&gRingFrameWords[i], 0, memory_order_relaxed);
     }
-    memset(gRingSamples, 0, sizeof(gRingSamples));
     atomic_thread_fence(memory_order_seq_cst);
 }
 
@@ -164,9 +182,12 @@ static void AM_RingWrite(SInt64 inSampleTime, const Float32* inFrames, UInt32 in
     for (UInt32 i = 0; i < inCount; ++i) {
         const SInt64 time = inSampleTime + (SInt64)i;
         const UInt32 slot = AM_RingSlot(time);
+        UInt64 word;
+        memcpy(&word, &inFrames[i * kChannelCount], sizeof(word));
+
         atomic_store_explicit(&gRingTags[slot], kEmptySlot, memory_order_relaxed);
         atomic_thread_fence(memory_order_release);
-        memcpy(&gRingSamples[slot * kChannelCount], &inFrames[i * kChannelCount], kBytesPerFrame);
+        atomic_store_explicit(&gRingFrameWords[slot], word, memory_order_relaxed);
         atomic_store_explicit(&gRingTags[slot], time, memory_order_release);
     }
 }
@@ -177,16 +198,16 @@ static void AM_RingRead(SInt64 inSampleTime, Float32* outFrames, UInt32 inCount)
     for (UInt32 i = 0; i < inCount; ++i) {
         const SInt64 time = inSampleTime + (SInt64)i;
         const UInt32 slot = AM_RingSlot(time);
-        Float32* dst = &outFrames[i * kChannelCount];
+        UInt64 word = 0;   // silence
 
         if (atomic_load_explicit(&gRingTags[slot], memory_order_acquire) == time) {
-            memcpy(dst, &gRingSamples[slot * kChannelCount], kBytesPerFrame);
+            const UInt64 candidate = atomic_load_explicit(&gRingFrameWords[slot], memory_order_relaxed);
             atomic_thread_fence(memory_order_acquire);
             if (atomic_load_explicit(&gRingTags[slot], memory_order_relaxed) == time) {
-                continue;
+                word = candidate;
             }
         }
-        memset(dst, 0, kBytesPerFrame);
+        memcpy(&outFrames[i * kChannelCount], &word, sizeof(word));
     }
 }
 
@@ -322,6 +343,9 @@ static OSStatus AM_DeviceProperty(const AMDevice* d, const AudioObjectPropertyAd
         case kAudioObjectPropertyOwner:         return AM_ReplyObjectID(r, kObjectID_PlugIn);
         case kAudioObjectPropertyName:          return AM_ReplyString(r, d->name);
         case kAudioObjectPropertyManufacturer:  return AM_ReplyString(r, CFSTR(AM_MANUFACTURER));
+        // The version of the driver that is actually loaded. The app compares
+        // it with the driver it ships to decide whether to offer an update.
+        case kAudioObjectPropertyFirmwareVersion: return AM_ReplyString(r, CFSTR(AM_DRIVER_VERSION));
         case kAudioDevicePropertyDeviceUID:     return AM_ReplyString(r, d->uid);
         case kAudioDevicePropertyModelUID:      return AM_ReplyString(r, d->modelUID);
         case kAudioDevicePropertyTransportType: return AM_ReplyUInt32(r, kAudioDeviceTransportTypeVirtual);
@@ -686,7 +710,9 @@ static OSStatus AM_StartIO(AudioServerPlugInDriverRef inDriver, AudioObjectID in
     if (d == NULL) { return kAudioHardwareBadObjectError; }
 
     pthread_mutex_lock(&gStateMutex);
-    if (gAnchorHostTime == 0) { gAnchorHostTime = mach_absolute_time(); }
+    if (atomic_load_explicit(&gAnchorHostTime, memory_order_relaxed) == 0) {
+        atomic_store_explicit(&gAnchorHostTime, mach_absolute_time(), memory_order_release);
+    }
     gRunCount[AM_DeviceIndex(d)] += 1;
     pthread_mutex_unlock(&gStateMutex);
     return kAudioHardwareNoError;
@@ -716,12 +742,13 @@ static OSStatus AM_GetZeroTimeStamp(AudioServerPlugInDriverRef inDriver, AudioOb
     AM_CHECK_DRIVER(inDriver);
 
     const Float64 ticksPerPeriod = gHostTicksPerFrame * (Float64)kZeroTimeStampPeriod;
+    const UInt64 anchor = atomic_load_explicit(&gAnchorHostTime, memory_order_acquire);
     const UInt64 now = mach_absolute_time();
-    const UInt64 elapsed = now > gAnchorHostTime ? now - gAnchorHostTime : 0;
+    const UInt64 elapsed = now > anchor ? now - anchor : 0;
     const UInt64 periods = (UInt64)((Float64)elapsed / ticksPerPeriod);
 
     *outSampleTime = (Float64)periods * (Float64)kZeroTimeStampPeriod;
-    *outHostTime = gAnchorHostTime + (UInt64)((Float64)periods * ticksPerPeriod);
+    *outHostTime = anchor + (UInt64)((Float64)periods * ticksPerPeriod);
     *outSeed = 1;
     return kAudioHardwareNoError;
 }
