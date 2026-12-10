@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "Check.h"
 #include "EngineCore.h"
 #include "FrameFifo.h"
 #include "Mixer.h"
@@ -22,18 +23,8 @@
 
 using namespace am;
 
-static int gChecks = 0;
-static int gFailures = 0;
-
-#define CHECK(cond, ...) do {                                   \
-    gChecks++;                                                  \
-    if (!(cond)) {                                              \
-        gFailures++;                                            \
-        std::fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); \
-        std::fprintf(stderr, __VA_ARGS__);                      \
-        std::fprintf(stderr, "\n");                             \
-    }                                                           \
-} while (0)
+int gChecks = 0;
+int gFailures = 0;
 
 static bool near(double a, double b, double tolerance) { return std::fabs(a - b) <= tolerance; }
 
@@ -49,6 +40,12 @@ static std::vector<float> coded(uint64_t first, uint32_t frames, uint32_t channe
 
 static Strip stereo(uint32_t left, uint32_t right) { Strip s; s.kind = Strip::Kind::Stereo; s.left = left; s.right = right; return s; }
 static Strip mono(uint32_t channel, float pan) { Strip s; s.kind = Strip::Kind::Mono; s.left = s.right = channel; s.pan = pan; return s; }
+
+// Mixes one source of `channels` channels.
+static void mixOne(uint32_t channels, const std::vector<Strip>& strips, const float* in, float* out, uint32_t frames)
+{
+    Mixer({ channels }, strips).process(&in, out, frames);
+}
 
 #pragma mark - Test signal
 
@@ -234,11 +231,11 @@ static void testMixerRouting()
     // Every channel in turn, hard left and hard right: it appears on that side
     // only, untouched, and the other side is exactly silent.
     for (uint32_t c = 0; c < kChannels; ++c) {
-        Mixer(kChannels, { mono(c, -1.0f) }).process(in.data(), out.data(), kFrames);
+        mixOne(kChannels, { mono(c, -1.0f) }, in.data(), out.data(), kFrames);
         Carried l = carried(out.data(), kFrames, 0, 777), r = carried(out.data(), kFrames, 1, 777);
         CHECK(l.clean && l.channel == static_cast<int>(c) && r.silent, "channel %u hard left", c + 1);
 
-        Mixer(kChannels, { mono(c, 1.0f) }).process(in.data(), out.data(), kFrames);
+        mixOne(kChannels, { mono(c, 1.0f) }, in.data(), out.data(), kFrames);
         l = carried(out.data(), kFrames, 0, 777);
         r = carried(out.data(), kFrames, 1, 777);
         CHECK(r.clean && r.channel == static_cast<int>(c) && l.silent, "channel %u hard right", c + 1);
@@ -249,7 +246,7 @@ static void testMixerRouting()
     uint32_t badPairs = 0;
     for (uint32_t a = 0; a < kChannels; ++a) {
         for (uint32_t b = 0; b < kChannels; ++b) {
-            Mixer(kChannels, { stereo(a, b) }).process(in.data(), out.data(), kFrames);
+            mixOne(kChannels, { stereo(a, b) }, in.data(), out.data(), kFrames);
             for (uint32_t i = 0; i < kFrames; ++i) {
                 badPairs += std::memcmp(&out[2 * i], &in[i * kChannels + a], sizeof(float)) != 0;
                 badPairs += std::memcmp(&out[2 * i + 1], &in[i * kChannels + b], sizeof(float)) != 0;
@@ -263,7 +260,7 @@ static void testMixerRouting()
     for (uint32_t i = 0; i < kFrames; ++i) { leftOnly[2 * i] = AMTestSample(i, 0); }
     Strip wide = stereo(0, 1);
     wide.gainDb = 6.0f;
-    Mixer(2, { wide }).process(leftOnly.data(), out.data(), kFrames);
+    mixOne(2, { wide }, leftOnly.data(), out.data(), kFrames);
     uint32_t leaked = 0, missing = 0;
     for (uint32_t i = 0; i < kFrames; ++i) { leaked += out[2 * i + 1] != 0.0f; missing += out[2 * i] == 0.0f; }
     CHECK(leaked == 0 && missing == 0, "L-only source: %u samples leaked right, %u missing left", leaked, missing);
@@ -272,7 +269,7 @@ static void testMixerRouting()
     const uint32_t patterns[4] = { 0x80000000u, 0x00000001u, 0x3F800000u, 0xBF000000u };
     float special[4], specialOut[4];
     std::memcpy(special, patterns, sizeof(special));
-    Mixer(2, { stereo(0, 1) }).process(special, specialOut, 2);
+    mixOne(2, { stereo(0, 1) }, special, specialOut, 2);
     CHECK(std::memcmp(special, specialOut, sizeof(special)) == 0, "unity stereo strip altered bit patterns");
 }
 
@@ -295,7 +292,7 @@ static void testMixerMath()
     const std::vector<Strip> strips = { guitar, voice, aside, muted };
 
     std::vector<float> out(kFrames * 2);
-    Mixer(kChannels, strips).process(in.data(), out.data(), kFrames);
+    mixOne(kChannels, strips, in.data(), out.data(), kFrames);
 
     double worst = 0.0;
     for (uint32_t i = 0; i < kFrames; ++i) {
@@ -318,26 +315,77 @@ static void testMixerMath()
     CHECK(worst < 2e-6, "mix differs from the reference by %g", worst);
 
     // The voice sits in the centre: identical in both sides.
-    Mixer(kChannels, { voice }).process(in.data(), out.data(), kFrames);
+    mixOne(kChannels, { voice }, in.data(), out.data(), kFrames);
     uint32_t offCentre = 0;
     for (uint32_t i = 0; i < kFrames; ++i) { offCentre += out[2 * i] != out[2 * i + 1]; }
     CHECK(offCentre == 0, "a centred mono strip differs between sides in %u frames", offCentre);
 
     // No strips, or only muted ones: silence.
     for (float& v : out) { v = 9.0f; }
-    Mixer(kChannels, { muted }).process(in.data(), out.data(), kFrames);
+    mixOne(kChannels, { muted }, in.data(), out.data(), kFrames);
     uint32_t nonZero = 0;
     for (float v : out) { nonZero += v != 0.0f; }
     CHECK(nonZero == 0, "muted mix is not silent");
 
     bool threw = false;
-    try { Mixer(2, { stereo(0, 2) }); } catch (const std::invalid_argument&) { threw = true; }
+    try { Mixer({ 2 }, { stereo(0, 2) }); } catch (const std::invalid_argument&) { threw = true; }
     CHECK(threw, "a strip beyond the input's channels must be rejected");
+    threw = false;
+    Strip elsewhere = mono(0, 0.0f);
+    elsewhere.source = 1;
+    try { Mixer({ 2 }, { elsewhere }); } catch (const std::invalid_argument&) { threw = true; }
+    CHECK(threw, "a strip on an input that does not exist must be rejected");
+}
+
+// Two sources with different channel counts in one mix.
+static void testMixerSources()
+{
+    enum { kFrames = 200 };
+    const auto eight = coded(100, kFrames, 8);
+    const auto two = coded(5000, kFrames, 2);
+    std::vector<float> out(kFrames * 2);
+
+    // Source 0 hard left, source 1 hard right: each side carries its own
+    // source untouched. Adding the other source at zero gain changes no bit.
+    Strip first = mono(6, -1.0f);
+    Strip second = mono(1, 1.0f);
+    second.source = 1;
+    const Mixer mixer({ 8, 2 }, { first, second });
+    const float* both[2] = { eight.data(), two.data() };
+    mixer.process(both, out.data(), kFrames);
+    Carried l = carried(out.data(), kFrames, 0, 100), r = carried(out.data(), kFrames, 1, 5000);
+    CHECK(l.clean && l.channel == 6 && r.clean && r.channel == 1, "two sources side by side");
+
+    // A source with nothing to give is left out; the other is unaffected.
+    const float* onlySecond[2] = { nullptr, two.data() };
+    mixer.process(onlySecond, out.data(), kFrames);
+    l = carried(out.data(), kFrames, 0, 0);
+    r = carried(out.data(), kFrames, 1, 5000);
+    CHECK(l.silent && r.clean && r.channel == 1, "a source that sits out");
+    const float* none[2] = { nullptr, nullptr };
+    for (float& v : out) { v = 3.0f; }
+    mixer.process(none, out.data(), kFrames);
+    uint32_t nonZero2 = 0;
+    for (float v : out) { nonZero2 += v != 0.0f; }
+    CHECK(nonZero2 == 0, "no source at all must give silence");
+
+    // Sums across sources: the same strip on both adds up sample by sample.
+    Strip a = stereo(0, 1), b = stereo(0, 1);
+    b.source = 1;
+    b.gainDb = -6.0f;
+    const auto x = coded(0, kFrames, 2);
+    const float* pair[2] = { x.data(), two.data() };
+    Mixer({ 2, 2 }, { a, b }).process(pair, out.data(), kFrames);
+    double worst2 = 0.0;
+    const double half = std::pow(10.0, -6.0 / 20.0);
+    for (uint32_t i = 0; i < kFrames * 2; ++i) { worst2 = std::max(worst2, std::fabs(x[i] + two[i] * half - out[i])); }
+    CHECK(worst2 < 2e-7, "sum of two sources is off by %g", worst2);
 }
 
 #pragma mark - Engine core
 
-// Feeds an EngineCore the coded signal and checks the mix frame by frame.
+// Feeds an EngineCore the coded signal as a source on the master clock and
+// checks the mix frame by frame: such a source must come through untouched.
 struct Rig {
     static constexpr uint32_t kChannels = 8, kLeft = 2, kRight = 5;
 
@@ -353,10 +401,13 @@ struct Rig {
 
     static EngineConfig config(uint32_t captureBlock, uint32_t slack)
     {
+        SourceConfig source;
+        source.channels = kChannels;
+        source.onMasterClock = true;
+        source.captureBlock = captureBlock;
         EngineConfig c;
-        c.inputChannels = kChannels;
+        c.sources = { source };
         c.strips = { stereo(kLeft, kRight) };
-        c.captureBlock = captureBlock;
         c.slack = slack;
         return c;
     }
@@ -364,7 +415,7 @@ struct Rig {
     void capture(uint32_t frames)
     {
         const auto block = coded(fed, frames, kChannels);
-        core.capture(block.data(), frames);
+        core.capture(0, block.data(), frames, 0);
         fed += frames;
     }
 
@@ -390,7 +441,7 @@ struct Rig {
     void render(uint32_t frames)
     {
         std::vector<float> out(static_cast<size_t>(frames) * 2, -7.0f);
-        core.render(out.data(), frames);
+        core.render(out.data(), frames, 0);
         check(out.data(), frames);
     }
 };
@@ -398,9 +449,9 @@ struct Rig {
 static void testEnginePriming()
 {
     Rig rig(256, 128);
-    const uint32_t target = rig.core.targetFill(256);
+    const uint32_t target = rig.core.targetFill(0, 256);
     CHECK(target == 256 + 256 + 128, "target fill %u", target);
-    CHECK(rig.core.highFill(256) == target + 256 + 128, "high fill %u", rig.core.highFill(256));
+    CHECK(rig.core.highFill(0, 256) == target + 256 + 128, "high fill %u", rig.core.highFill(0, 256));
 
     // Nothing captured: silence, not garbage.
     rig.render(256);
@@ -410,26 +461,26 @@ static void testEnginePriming()
     rig.capture(256);
     rig.capture(256);
     rig.render(256);
-    CHECK(rig.silent == 512 && !rig.core.stats().primed, "render below the target must stay silent");
+    CHECK(rig.silent == 512 && !rig.core.stats(0).primed, "render below the target must stay silent");
 
     // More than the target: starts from exactly the target, so the oldest
     // frames are skipped and latency does not depend on how long it waited.
     rig.capture(256);
     rig.capture(256);
     rig.render(256);
-    CHECK(rig.good == 256 && rig.core.stats().primed, "render at the target: %llu good", (unsigned long long)rig.good);
-    CHECK(rig.core.stats().fill == target - 256, "fill after the first block %u", rig.core.stats().fill);
+    CHECK(rig.good == 256 && rig.core.stats(0).primed, "render at the target: %llu good", (unsigned long long)rig.good);
+    CHECK(rig.core.stats(0).fill == target - 256, "fill after the first block %u", rig.core.stats(0).fill);
     CHECK(rig.last == 1024 - target + 255, "first block ended at frame %u", rig.last);
 
     // Steady state: one block in, one block out, forever in order.
     for (int i = 0; i < 2000; ++i) { rig.capture(256); rig.render(256); }
-    const EngineStats s = rig.core.stats();
+    const SourceStats s = rig.core.stats(0);
     CHECK(rig.jumps == 0 && rig.torn == 0 && rig.silentAfterStart == 0, "steady state: %llu jumps, %llu torn",
           (unsigned long long)rig.jumps, (unsigned long long)rig.torn);
     CHECK(s.underruns == 0 && s.trims == 0 && s.droppedFrames == 0, "steady state counted events");
     CHECK(s.mixedFrames == rig.good && s.silentFrames == rig.silent, "frame counters disagree with the output");
-    CHECK(rig.core.takeInputPeak(Rig::kLeft) >= 0.25f && rig.core.takeSendPeak(0) >= 0.25f, "peak meters read nothing");
-    CHECK(rig.core.takeInputPeak(Rig::kLeft) == 0.0f, "reading a peak must reset it");
+    CHECK(rig.core.takeInputPeak(0, Rig::kLeft) >= 0.25f && rig.core.takeSendPeak(0) >= 0.25f, "peak meters read nothing");
+    CHECK(rig.core.takeInputPeak(0, Rig::kLeft) == 0.0f, "reading a peak must reset it");
 }
 
 static void testEngineUnderrunAndTrim()
@@ -437,11 +488,11 @@ static void testEngineUnderrunAndTrim()
     Rig rig(256, 128);
     for (int i = 0; i < 4; ++i) { rig.capture(256); }
     for (int i = 0; i < 50; ++i) { rig.render(256); rig.capture(256); }
-    CHECK(rig.jumps == 0 && rig.core.stats().underruns == 0, "warm-up");
+    CHECK(rig.jumps == 0 && rig.core.stats(0).underruns == 0, "warm-up");
 
     // The input stops: the cushion plays out, then silence. One underrun.
     for (int i = 0; i < 10; ++i) { rig.render(256); }
-    EngineStats s = rig.core.stats();
+    SourceStats s = rig.core.stats(0);
     CHECK(s.underruns == 1 && !s.primed && rig.torn == 0, "stopped input: %llu underruns", (unsigned long long)s.underruns);
     const uint64_t goodBefore = rig.good;
 
@@ -451,7 +502,7 @@ static void testEngineUnderrunAndTrim()
     rig.render(256);
     CHECK(rig.good == goodBefore, "resumed before the cushion was rebuilt");
     for (int i = 0; i < 50; ++i) { rig.capture(256); rig.render(256); }
-    s = rig.core.stats();
+    s = rig.core.stats(0);
     CHECK(s.primed && s.underruns == 1 && rig.jumps == 0 && rig.torn == 0, "recovery: %llu jumps", (unsigned long long)rig.jumps);
     CHECK(rig.silentAfterStart > 0, "an underrun must be heard as silence");
 
@@ -460,14 +511,14 @@ static void testEngineUnderrunAndTrim()
     const uint64_t silentBefore = rig.silent;
     for (int i = 0; i < 6; ++i) { rig.capture(256); }
     for (int i = 0; i < 50; ++i) { rig.render(256); rig.capture(256); }
-    s = rig.core.stats();
+    s = rig.core.stats(0);
     CHECK(s.trims == 1 && s.trimmedFrames > 0 && rig.jumps == 1 && rig.silent == silentBefore && rig.torn == 0,
           "trim: %llu trims, %llu jumps", (unsigned long long)s.trims, (unsigned long long)rig.jumps);
-    CHECK(s.fill <= rig.core.highFill(256), "fill %u above the high mark after a trim", s.fill);
+    CHECK(s.fill <= rig.core.highFill(0, 256), "fill %u above the high mark after a trim", s.fill);
 
     // A flood larger than the FIFO is refused and counted, never overwritten.
     for (int i = 0; i < 400; ++i) { rig.capture(256); }
-    CHECK(rig.core.stats().droppedFrames > 0, "overflow was not counted");
+    CHECK(rig.core.stats(0).droppedFrames > 0, "overflow was not counted");
     for (int i = 0; i < 50; ++i) { rig.render(256); rig.capture(256); }
     CHECK(rig.torn == 0, "overflow produced %llu torn frames", (unsigned long long)rig.torn);
 }
@@ -500,19 +551,19 @@ static void testEngineClocks()
     for (const auto& blocks : { std::pair<uint32_t, uint32_t>{ 256, 256 }, { 512, 128 }, { 128, 512 }, { 480, 512 }, { 441, 333 } }) {
         Rig rig(blocks.first, 128);
         simulate(rig, 120.0, 48000.0, blocks.first, blocks.second, 0);
-        const EngineStats s = rig.core.stats();
+        const SourceStats s = rig.core.stats(0);
         CHECK(s.underruns == 0 && s.trims == 0 && rig.jumps == 0 && rig.torn == 0 && rig.silentAfterStart == 0,
               "blocks %u/%u: %llu underruns, %llu trims, %llu jumps", blocks.first, blocks.second,
               (unsigned long long)s.underruns, (unsigned long long)s.trims, (unsigned long long)rig.jumps);
         CHECK(rig.good > 5000000, "blocks %u/%u: only %llu frames", blocks.first, blocks.second, (unsigned long long)rig.good);
-        CHECK(s.fill <= rig.core.highFill(blocks.second), "blocks %u/%u: fill %u", blocks.first, blocks.second, s.fill);
+        CHECK(s.fill <= rig.core.highFill(0, blocks.second), "blocks %u/%u: fill %u", blocks.first, blocks.second, s.fill);
     }
 
     // Capture callbacks arriving up to the slack late do not cause an underrun.
     {
         Rig rig(256, 128);
         simulate(rig, 120.0, 48000.0, 256, 256, 120);
-        const EngineStats s = rig.core.stats();
+        const SourceStats s = rig.core.stats(0);
         CHECK(s.underruns == 0 && s.trims == 0 && rig.jumps == 0 && rig.torn == 0, "jitter: %llu underruns, %llu trims",
               (unsigned long long)s.underruns, (unsigned long long)s.trims);
     }
@@ -522,7 +573,7 @@ static void testEngineClocks()
     {
         Rig rig(256, 128);
         simulate(rig, 600.0, 48000.0 * (1.0 + 100e-6), 256, 256, 0);
-        const EngineStats s = rig.core.stats();
+        const SourceStats s = rig.core.stats(0);
         CHECK(s.trims >= 2 && s.trims <= 12 && s.underruns == 0, "fast input: %llu trims, %llu underruns",
               (unsigned long long)s.trims, (unsigned long long)s.underruns);
         CHECK(rig.jumps == s.trims && rig.torn == 0 && rig.silentAfterStart == 0, "fast input: %llu jumps for %llu trims",
@@ -534,7 +585,7 @@ static void testEngineClocks()
     {
         Rig rig(256, 128);
         simulate(rig, 600.0, 48000.0 * (1.0 - 100e-6), 256, 256, 0);
-        const EngineStats s = rig.core.stats();
+        const SourceStats s = rig.core.stats(0);
         CHECK(s.underruns >= 2 && s.underruns <= 12 && s.trims == 0, "slow input: %llu underruns, %llu trims",
               (unsigned long long)s.underruns, (unsigned long long)s.trims);
         CHECK(rig.jumps == 0 && rig.torn == 0, "slow input: %llu jumps for %llu underruns",
@@ -559,24 +610,26 @@ static void testEngineThreads()
             const uint32_t mood = rng() % 2000;
             if (mood == 0) { std::this_thread::sleep_for(std::chrono::microseconds(200)); }
             const uint32_t limit = mood == 1 ? 20000 : 4000;
-            while (rig.core.stats().fill < limit && !stop.load()) { rig.capture(1 + rng() % 512); }
+            while (rig.core.stats(0).fill < limit && !stop.load()) { rig.capture(1 + rng() % 512); }
         }
     });
     std::mt19937 rng(6);
     for (int i = 0; i < 200000; ++i) { rig.render(1 + rng() % 512); }
     stop.store(true);
     capture.join();
-    const EngineStats s = rig.core.stats();
+    const SourceStats s = rig.core.stats(0);
     CHECK(rig.torn == 0, "threads: %llu torn frames", (unsigned long long)rig.torn);
     CHECK(rig.good > 1000000, "threads: only %llu good frames", (unsigned long long)rig.good);
     CHECK(s.mixedFrames == rig.good && s.silentFrames == rig.silent, "threads: counters disagree with the output");
     std::printf("threads: %llu good, %llu silent, %llu torn frames; %llu underruns, %llu trims\n",
                 (unsigned long long)rig.good, (unsigned long long)rig.silent, (unsigned long long)rig.torn,
-                (unsigned long long)rig.core.stats().underruns, (unsigned long long)rig.core.stats().trims);
+                (unsigned long long)rig.core.stats(0).underruns, (unsigned long long)rig.core.stats(0).trims);
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    // --long adds the two-hour simulated runs; they take a few minutes.
+    const bool longRuns = argc > 1 && std::strcmp(argv[1], "--long") == 0;
     testSignal();
     testFifo();
     testFifoThreads();
@@ -584,10 +637,12 @@ int main()
     testParse();
     testMixerRouting();
     testMixerMath();
+    testMixerSources();
     testEnginePriming();
     testEngineUnderrunAndTrim();
     testEngineClocks();
     testEngineThreads();
+    runClockTests(longRuns);
     std::printf("%d checks, %d failed\n", gChecks, gFailures);
     return gFailures == 0 ? 0 : 1;
 }

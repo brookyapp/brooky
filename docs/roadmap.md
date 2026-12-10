@@ -1,8 +1,8 @@
-# Roadmap: stages 0–2 — skeleton, loopback driver, single-device engine
+# Roadmap: stages 0–3 — skeleton, loopback driver, engine, several devices
 
-Last updated **December 2026**. Details stages 0–2 from the [design, §7](design.md#7-roadmap) and records what was built and measured. Estimates are guidelines, not commitments.
+Last updated **December 2026**. Details stages 0–3 from the [design, §7](design.md#7-roadmap) and records what was built and measured. Estimates are guidelines, not commitments.
 
-**Where things stand:** stages 0–2 are done, except for the checks that need hardware or a person (listed at the end of stages 1 and 2). Our virtual input exists in the system, and a command-line engine captures one input device, mixes any of its channels into stereo and feeds the virtual input. Next is stage 3: several devices on different clocks.
+**Where things stand:** stages 0–3 are done, except for the checks that need hardware or a person (listed at the end of each stage). Our virtual input exists in the system, and a command-line engine captures several input devices at once — each on its own clock and at its own sample rate — mixes any of their channels into stereo and feeds the virtual input. Next is stage 4: monitoring.
 
 ## Development requirements
 
@@ -22,8 +22,9 @@ Driver/                 C11 AudioServerPlugIn → AudioMixer.driver
 Shared/
   Identity.h            names, UIDs, bundle IDs, driver version — in one place
   TestSignal.h          test signal whose samples say which channel and frame they are
-Engine/                 C++ engine (stage 2)
-  Sources/              FrameFifo, Mixer, EngineCore — no Core Audio; Hal, Session — the HAL side
+Engine/                 C++ engine (stages 2–3)
+  Sources/              FrameFifo, Mixer, Resampler, DriftController, EngineCore — no Core Audio;
+                        Hal, Session — the HAL side
   Tests/                engine tests, no hardware needed
 Tools/
   hal-harness/          loads the driver with a fake host, no sudo
@@ -32,7 +33,7 @@ Tools/
 App/                    (stage 5) SwiftUI app
 scripts/
   install-driver-dev.sh, uninstall-driver-dev.sh
-  test-e2e.sh           routing test through the installed driver
+  test-e2e.sh           routing and resampling test through the installed driver
 Makefile
 .github/workflows/ci.yml
 ```
@@ -41,7 +42,7 @@ Makefile
 
 - **Make + clang** for the driver, the engine and the tools. None of them has dependencies; an Xcode project would be overkill and reads poorly in diffs.
 - Flags: `-std=c11` (driver, C tools) or `-std=c++20` (engine), `-Wall -Wextra -Werror -O2`, universal (`-arch arm64 -arch x86_64`), `-mmacosx-version-min=14.0`.
-- Targets: `make` (everything), `make test` (`test-driver` + `test-engine`), `make test-e2e`, `make install-driver`, `make uninstall-driver`, `make clean`. `make test-engine SANITIZE=thread` builds and runs the engine tests under a sanitizer.
+- Targets: `make` (everything), `make test` (`test-driver` + `test-engine`), `make test-e2e`, `make install-driver`, `make uninstall-driver`, `make clean`. `make test-engine SANITIZE=thread` builds and runs the engine tests under a sanitizer; `make test-engine-long` adds two simulated hours of drifting clocks.
 - **How to build the app** (Xcode project, XcodeGen or SwiftPM) is decided when the SwiftUI app starts in stage 5. Stage 2 turned out not to need Swift.
 
 ### Identifiers
@@ -235,6 +236,65 @@ Both are audible and both are counted. How often they happen depends on the drif
 - By ear in Zoom or QuickTime: the mix is clean between the counted events.
 - A long run on real hardware to see how often gaps and skips actually occur.
 
-## After stage 2
+## Stage 3. Several devices on their own clocks (December 2026)
 
-Stage 3 from the [design](design.md#7-roadmap): several devices at once, each on its own clock and possibly at its own rate — a FIFO, a drift controller and a windowed-sinc resampler per device. This is what makes "HX Stomp + a separate microphone" work, and it removes the periodic gap or skip of stage 2.
+**Goal:** mix any number of input devices at once, each running on its own clock and possibly at its own sample rate, with nothing dropped or repeated however long it runs. This is what makes "an interface plus a separate microphone" work, and it removes the periodic gap or skip of stage 2.
+
+The mechanism and the chosen parameters are described in the [design, §4 "As built"](design.md#as-built-stage-3). In short: each device's audio waits in its own ring; a resampler reads it at a ratio that a PI controller keeps adjusting by a few parts per million so that the amount waiting stays constant.
+
+### What was built
+
+- **`Resampler`** — windowed-sinc, 64 taps, variable ratio from 1/8 to 8. All channels of a device share one position, so a stereo pair cannot slip.
+- **`DriftController`** — the PI controller. It learns a device's drift in about a minute and holds its cushion steady afterwards.
+- **`EngineCore`** — now takes several sources. Each has its own ring, controller and resampler; each capture thread also reports when its block arrived, which is what lets the controller see a smooth quantity instead of a staircase of blocks. Gaps and skips remain as counted fallbacks for a device that stalls.
+- **`Session` / `mixer`** — several `--input` devices, each with its own strips; a device's buffer is asked for in the same duration as the mix's, at the device's own rate. Devices are no longer required to run at 48 kHz, and none is reconfigured. The status shows, per device, the distance from its intended cushion and the clock difference the engine has learned next to the one the HAL reports — two independent measurements of the same thing.
+- **Tone test source** (`mixer run --test-tone RATE`) — a pretend device at any rate, carrying a 997 Hz tone on one channel and a 1499 Hz tone on the other, and **`probe --tone L,R`**, which fits a sine to the recording and reports pitch, level and the *residual*: everything in the recording that is not the tone. The coded test signal of stage 2 cannot be used here, because it does not survive resampling.
+
+### How it is tested without hardware
+
+The engine core contains no Core Audio, so the tests run it against simulated devices: each has a true rate that differs from its nominal one, delivers blocks at the times its own clock dictates (optionally late by a random amount, as real callbacks are), and records a real tone — one whose phase follows real time, not the device's count of frames. The master asks for blocks on its own schedule. Two simulated hours take under a minute.
+
+What comes out is measured, not just counted: a sine is fitted to stretches of the mix, and the residual shows distortion, noise, images and any wobble of pitch at once.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| Engine tests (`make test-engine`), no hardware | 343 checks pass; also under ThreadSanitizer and AddressSanitizer + UBSan |
+| **Resampler alone**, a tone at 17 combinations of rates and pitches | Level within 0.001 dB (0.01 dB at 20 kHz from a 44.1 kHz device). Residual below −105 dB at 1 kHz and 10 kHz for a 48 kHz device and below −98 dB at 20 kHz; below −95 dB up to 18 kHz for a 44.1 kHz device |
+| Lowering the rate: a tone above what the output can carry (28–70 kHz into 48 kHz) | Comes through at −95 dB or less |
+| A constant signal | Stays constant within 2·10⁻⁶ at every position between frames |
+| The same signal on two channels of a device; a channel next to different neighbours | Identical to the last bit: a channel's output never depends on its neighbours, and a pair never comes apart |
+| **Controller alone**: a 100 ppm drift it has not seen | Learned to 0.1 ppm within two minutes; the cushion moves by under 0.45 ms on the way and does not swing back |
+| Controller with measurements jittering by ±100 µs | The correction moves by under 2 ppm; a drift beyond the ±1000 ppm limit pins the correction there and control returns cleanly afterwards |
+| **One simulated device**, 48 kHz at +50 or −120 ppm, ideal timing | Nothing dropped or repeated. Residual below −115 dB, pitch within 0.04 ppm, cushion within 0.04 frames, drift learned exactly |
+| The same with callbacks up to 300 µs late on both sides | Residual −105 dB, pitch within 2.4 ppm (0.004 cents) |
+| Devices at 44.1, 96, 16 and 24 kHz, drifting ±20…100 ppm | Residual below −112 dB each, nothing dropped |
+| **Two devices at once**, +60 and −40 ppm, one at 44.1 kHz | Each kept in step on its own; neither is heard in the other's side |
+| Stereo strip from a drifting device | Each side carries only its own tone, residual below −100 dB |
+| Latency, for devices at 48, 44.1 and 96 kHz | Equals the figure the engine reports (14.0 ms at default buffers for 48 kHz) within 25 µs, and is the same after four minutes as at the start |
+| A crystal that warms up (drift wandering by ±10 ppm) | Followed; the cushion stays within 1.4 frames |
+| One device stops delivering for half a second | It goes silent once and returns by itself with its drift still known; the device next to it never notices |
+| The master misses one block / is held up for 100 ms | One block: worked off through the ratio, no skip. 100 ms: the excess is skipped at once, exactly once |
+| A device 0.5 % off its nominal rate | Correction stops at its limit, the excess is skipped now and then and counted; nothing breaks |
+| **Two simulated hours** (`make test-engine-long`), two devices, 48 kHz at +37 ppm and 44.1 kHz at −61 ppm, callbacks up to 200 µs late | 347 and 319 million frames captured; **no gap, no skip, nothing dropped**. The cushions never moved by more than about 10 frames, which is the lateness of the callbacks themselves |
+| **Through the real HAL and the installed driver** (`make test-e2e`), 33 cases | All pass. The 24 routing cases of stage 2 are still bit-exact. Tone sources at 16, 44.1, 48, 88.2, 96 and 192 kHz arrive at "Audio Mixer Out" at 997 and 1499 Hz (within 4 ppm in the first seconds after starting) with a residual below −110 dB, sides kept apart or swapped as asked. A coded source and a resampled tone in one mix: the coded side is still bit-exact |
+| **Two real devices at once**: MacBook Air microphone (48 kHz) and a virtual device at 44.1 kHz | Six minutes, 18.4 and 16.9 million frames captured: **no gap, no skip, nothing dropped**. The engine learned the microphone's clock as **+5.8 ppm** against the virtual device; the HAL, measuring independently, reports +5.8 as well (5.80 and 5.85 averaged over the last two minutes). Once learned, the distance from the intended cushion, sampled every second, stayed between −2.3 and +1.2 frames, and never moved by more than 4.3 frames within a second. The virtual 44.1 kHz device shares the Mac's clock and reads 0.0 ppm. The mixer used about 1.4 % of one core. At this drift a stage 2 engine would reach its first skip after about 22 minutes, so this run is too short to show the difference on its own; the two simulated hours do |
+
+### Limits and things left for later
+
+- **Learning takes about a minute.** Until the drift is known the cushion is off by a few frames (measured: under half a millisecond for 100 ppm). Nothing is dropped meanwhile.
+- **A device that changes its sample rate while running, or is unplugged, stops the session** with a message saying so. Carrying on with the remaining devices and picking the device up again when it returns belongs to stage 5.
+- **Devices that share a clock** are still followed separately. Correct, but one resampler more than strictly needed.
+- **The measured quantity jitters with the callbacks.** With real devices the distance from the cushion moves by a few frames from block to block; the smoothing keeps that out of the ratio (see the 300 µs row above). A quieter measurement — from the HAL's own timestamps rather than the time of the callback — is possible if this ever matters.
+
+### Still to check
+
+- **With an HX Stomp connected** (none was available): `mixer devices` shows 8 inputs; `mixer run --input "HX Stomp" --strip stereo:1/2 --input "MacBook" --strip mono:1` carries the guitar in stereo with the voice in the centre; the drift the engine learns agrees with the HAL's; nothing is played out of the HX's own outputs.
+- A Bluetooth headset as the microphone (16 or 24 kHz): the rates are covered by the tests, the device's behaviour is not.
+- By ear in Zoom or QuickTime.
+- A real run of half an hour or more — long enough that stage 2 would have skipped — and then two real hours, to go with the two simulated ones.
+
+## After stage 3
+
+Stage 4 from the [design](design.md#7-roadmap): a separate Monitor bus to headphones or speakers. The output device is one more clock to follow, in the other direction: the mix is written to a ring and resampled to the device's rate.

@@ -1,6 +1,6 @@
 # Design: architecture of the first version
 
-Living document, last updated **December 2026**. Builds on the [research](research.md) and records decisions and open questions. The driver (stage 1) and the single-device engine (stage 2) exist; what was built and measured is in the [roadmap](roadmap.md). Sections about later stages are still plans.
+Living document, last updated **December 2026**. Builds on the [research](research.md) and records decisions and open questions. The driver (stage 1) and an engine that mixes several devices, each on its own clock and at its own rate (stages 2–3), exist; what was built and measured is in the [roadmap](roadmap.md). Sections about later stages are still plans.
 
 ## 1. Goals
 
@@ -64,7 +64,7 @@ The README states this under Known limitations: panning and separate buses are n
 | The whole device is downmixed to mono | The device is captured in full; strips are built from any channels | Stereo guitar and 8 HX channels |
 | One resampler per mono channel | **One resampler per device**, all channels sharing one phase | Otherwise L and R of a pair can drift apart in phase |
 | Cubic (Catmull–Rom) interpolation | Polyphase windowed-sinc with a variable ratio; bypass when the ratio is exactly 1 | Cubic is fine for voice but rolls off highs and aliases on music |
-| Ring fill target of 1536 frames (32 ms at 48 kHz) | Target derived from device buffer sizes, aiming at 256–512 frames (5–11 ms) | 32 ms per device is a lot for a musician |
+| Ring fill target of 1536 frames (32 ms at 48 kHz) | Target derived from the actual buffer sizes: one master block, one capture block and a slack. 14 ms with the default 256-frame buffers, about 4 ms with 64-frame ones | 32 ms per device is a lot for a musician |
 | 48 kHz everywhere | Session rate is selectable; the driver supports several rates (see §4) | Requirement: any sample rate |
 | No monitoring | A separate Monitor bus to any output device | Hear your own mix |
 | Silence after a stale writer via a 200 ms timer | Every ring slot is tagged with its sample time; a frame is returned only if its tag matches | Also covers never-written and overwritten frames, and needs no timer |
@@ -103,7 +103,7 @@ flowchart LR
 Components:
 
 - **Driver** — C, AudioServerPlugIn, no logic (as in OpenConnct). Publishes the "hidden output + visible input" pair. Stereo in v1, multichannel later.
-- **Engine** — C++ real-time part plus a thin Swift control layer. Per-device capture, rings, resamplers, strips, buses, meters. Real-time rules as in the [research, §7](research.md#7-architecture-of-a-custom-application). The core that moves and mixes samples contains no Core Audio calls, so it is tested without hardware; a thin layer connects it to the HAL. Until the app exists the engine runs as a command-line tool, `mixer`.
+- **Engine** — C++ real-time part plus a thin Swift control layer. Per-device capture, and for each device its own ring, drift controller and resampler; then strips, buses, meters. Real-time rules as in the [research, §7](research.md#7-architecture-of-a-custom-application). The core that moves and mixes samples contains no Core Audio calls, so it is tested without hardware; a thin layer connects it to the HAL. Until the app exists the engine runs as a command-line tool, `mixer`.
 - **UI** — SwiftUI. Devices, strips with channel selection, Send/Monitor, meters. A modern interface of our own.
 - **Driver installer** — inside the app (see §5).
 
@@ -154,11 +154,50 @@ Monitoring is also a follower domain: the Monitor bus is written to its own ring
 - **MVP:** the driver advertises 44.1 / 48 / 88.2 / 96 kHz and supports configuration changes.
 - **After MVP:** master clock option B.
 
-### Resampler quality and latency
+### As built (stage 3)
 
-- Requirements verified by tests: flat response to 20 kHz, image/alias rejection, THD+N on a sine. Concrete numbers are chosen after the first measurements, not in advance.
-- Bypass: if a domain is master and nominal rates match, samples are copied without the resampler.
-- Domain latency ≈ ring fill target + half the resampler filter length. The fill target is derived from the actual buffer sizes (`kAudioDevicePropertyBufferFrameSize`) at both ends, not a single constant. Measured in a loop, not trusted from calculation.
+The engine implements the rule above with the virtual device as master (option A). What follows describes the code as it is; measurements are in the [roadmap](roadmap.md#stage-3-several-devices-on-their-own-clocks-december-2026).
+
+**One follower per device.** Every input device gets its own ring, controller and resampler, even if two devices report the same clock domain. Grouping devices that share a clock is an optimization left for later; treating them separately is always correct, it only costs a second resampler.
+
+**What the controller holds constant** is the distance, in device frames, from the device's "now" to the position the resampler reads at:
+
+```
+distance = frames written to the ring − frames taken from it
+         + frames the device has recorded since its last callback   (time since then × its rate)
+         + frames the resampler already holds ahead of its read position
+```
+
+The middle term matters. Audio arrives in whole blocks, so the ring's fill alone is a staircase; a controller fed with it is kicked by a whole block every time the two devices' callbacks slide past each other. Adding what the device has recorded but not yet delivered turns the staircase into a smooth line. It needs only a timestamp from each capture callback.
+
+The intended distance is one master block's worth of input + one capture block + a slack (default 128 frames) + half the filter length. The first three guarantee that a full master block can always be read; the slack absorbs late callbacks.
+
+**The controller** is a PI controller on that distance. Its integral part converges on the device's actual drift; the proportional part removes the remaining error. Chosen values:
+
+| Parameter | Value | Why |
+|---|---|---|
+| Natural frequency, damping | 0.1 rad/s, critical | Settles in about a minute without overshoot. A 100 ppm drift it has not learned yet moves the cushion by under half a millisecond |
+| Smoothing of the measured error | two stages at 0.2 Hz | Callback times jitter by tens of microseconds; unsmoothed, that jitter would reach the ratio and wobble the pitch |
+| Correction limit | ±1000 ppm | Under 2 cents of pitch: inaudible. No healthy device drifts that far |
+| While pinned at the limit | the integral stops growing | Otherwise it takes as long again to unwind |
+
+Corrections are a few parts per million, changing over seconds. That is some four orders of magnitude below the smallest change of pitch a person can hear.
+
+**When control is lost** the engine falls back to what stage 2 did, per device and counted: a ring that runs dry gives silence until its cushion is rebuilt (a *gap*; the drift learned so far is kept), and a ring holding far too much — more than about one extra block plus slack, e.g. after the master thread was held up — drops the excess at once (a *skip*), because working it off through the ratio would take long. One extra block is worked off through the ratio without a skip. A device in trouble never disturbs the others.
+
+**The resampler** is a windowed-sinc filter evaluated at a fractional position that advances by the ratio:
+
+| Parameter | Value |
+|---|---|
+| Filter length | 64 taps (32 input frames to each side) when not lowering the rate; proportionally longer when lowering it, with the cutoff moved down to the output's limit |
+| Window | Kaiser, β = 10 |
+| Table | 1024 positions between two input frames, linear interpolation between neighbouring positions, every position normalized to exactly unit gain |
+| Channels | all channels of a device share one position and one set of coefficients, so a stereo pair cannot slip |
+| Rates | any ratio from 1/8 to 8: a 16 kHz headset microphone or a 192 kHz interface in a 48 kHz session |
+
+- **Measured quality** (tests, no hardware): response flat within 0.002 dB to 20 kHz; a tone comes out with everything else about 100 dB or more below it for a 48 kHz device, and more than 95 dB up to 18 kHz for a 44.1 kHz device; when the rate is lowered, frequencies clear of the output's limit (28 kHz and up for a 96 kHz device) are rejected by more than 95 dB. Only the top of the band of a 44.1 kHz device is weaker: a 20 kHz tone leaves an image at −74 dB, at 23.9 kHz, where nothing is audible.
+- **Bypass:** a source produced on the master clock at the session rate (today only the synthetic test source) is copied without the resampler, bit for bit. A real device is always resampled, even at the same nominal rate, because its clock is its own. This changes with master option B.
+- **Latency** through the engine is the intended distance above: 672 device frames, 14.0 ms, with the default 256-frame buffers on both sides at 48 kHz; 0.67 ms of it is the filter. Smaller buffers shorten it proportionally. The tests check that the real delay equals this figure and is the same after minutes as at the start. It does not include the device's own input latency or the virtual device's ring.
 
 ## 5. A virtual device without SIP
 
@@ -240,12 +279,12 @@ Session     rate, master clock, strips, preset
 | **0. Skeleton** | Repository layout, build system, CI, license | A universal binary builds |
 | **1. Loopback driver** | "Hidden output + visible input", 2 channels, 48 kHz; fake-host tests; "tone → input" probe | Bit-exact samples through the loop; the input is visible in Zoom |
 | **2. Engine, one domain** | One input device → strips → Send into the driver; master clock = virtual device; no resampler yet | L-only/R-only test; all 8 channels in turn |
-| **3. Several domains** | + a microphone on a different clock; rings, PI controller, sinc resampler; a 44.1 kHz microphone | 2 hours with no growing latency or drop/repeat; resampler frequency response/THD |
+| **3. Several devices** | Any number of input devices, each on its own clock and at its own rate; a ring, a PI controller and a sinc resampler per device | 2 hours with no growing latency or drop/repeat; resampler frequency response and distortion |
 | **4. Monitoring** | Monitor bus to a separate device | Loop latency measured |
 | **5. MVP** | UI, presets, driver installer, device reconnects, multi-rate driver | Checklist from the [research, §10](research.md#10-proposed-mvp-and-acceptance-criteria) |
 | **6. Beyond** | Device master clock (option B), multichannel virtual output for DAWs | Based on measurements |
 
-Stages 0–2 are detailed in the [roadmap](roadmap.md), with what was built and measured.
+Stages 0–3 are detailed in the [roadmap](roadmap.md), with what was built and measured.
 
 ## 8. Decisions
 
@@ -254,6 +293,7 @@ Stages 0–2 are detailed in the [roadmap](roadmap.md), with what was built and 
 - **Languages.** Driver in C, engine in C++, app and its control layer in Swift/SwiftUI. Code on an audio thread may not allocate or wait for a lock; C and C++ make that easy to guarantee, Swift's runtime does not.
 - **Pan law: −3 dB constant power** for mono strips; balance for stereo strips (§6).
 - **Updates never need manual steps** (§5): the driver is versioned separately and replaced in place with one password, at a moment the user chooses.
+- **Every device is resampled to the master clock** by its own windowed-sinc resampler under a PI controller (§4, "As built"). Nothing is dropped or repeated to stay in step; that happens only as a counted fallback when a device stalls.
 
 ## 9. Open questions
 

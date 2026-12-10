@@ -6,7 +6,10 @@
 // Used by the engine's synthetic source, the engine tests and `probe --decode`.
 //
 // Values lie in [0.25, 0.75): never zero, so a coded sample is never mistaken
-// for silence. They only survive gains of exactly 1.
+// for silence. They only survive gains of exactly 1, and they do not survive
+// the resampler. For paths that resample there is a second signal: a pure
+// tone on each of two channels, at different pitches, which `probe --tone`
+// measures for level, pitch and distortion.
 
 #ifndef AM_TEST_SIGNAL_H
 #define AM_TEST_SIGNAL_H
@@ -34,5 +37,10 @@ static inline int AMTestDecode(float sample, uint32_t* outFrame, uint32_t* outCh
     *outChannel = n % AM_TEST_MAX_CHANNELS;
     return 1;
 }
+
+// The tone source: two channels, one tone each.
+#define AM_TEST_TONE_LEFT_HZ    997.0
+#define AM_TEST_TONE_RIGHT_HZ   1499.0
+#define AM_TEST_TONE_AMPLITUDE  0.5
 
 #endif

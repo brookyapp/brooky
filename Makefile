@@ -5,6 +5,7 @@
 #   make driver            build build/AudioMixer.driver (universal)
 #   make test-driver       run the driver against a fake Core Audio host
 #   make test-engine       run the engine tests (SANITIZE=thread or address,undefined)
+#   make test-engine-long  the same plus two simulated hours of drifting clocks (minutes)
 #   make mixer             build build/mixer: the engine as a command-line tool
 #   make probe             build build/probe: end-to-end check of the installed driver
 #   make test-e2e          route test audio through the installed driver and check it
@@ -44,9 +45,10 @@ CXXFLAGS := -std=c++20 -Wall -Wextra -Werror -O2 -g \
 DRIVER_SOURCES := $(wildcard Driver/Sources/*.c)
 
 # The engine core has no Core Audio in it; Session.cpp and Hal.cpp do.
-ENGINE_CORE    := Engine/Sources/Mixer.cpp Engine/Sources/EngineCore.cpp
+ENGINE_CORE    := Engine/Sources/Mixer.cpp Engine/Sources/Resampler.cpp Engine/Sources/EngineCore.cpp
 ENGINE_SOURCES := $(wildcard Engine/Sources/*.cpp)
 ENGINE_HEADERS := $(wildcard Engine/Sources/*.h) Shared/TestSignal.h $(IDENTITY)
+ENGINE_TEST_SOURCES := $(wildcard Engine/Tests/*.cpp)
 
 # make test-engine SANITIZE=thread builds a separate, single-architecture binary.
 SANITIZE ?=
@@ -58,7 +60,7 @@ ENGINE_TESTS := $(BUILD)/engine-tests-sanitized
 ENGINE_TEST_FLAGS := $(filter-out $(ARCH_FLAGS),$(CXXFLAGS)) -fsanitize=$(SANITIZE) -fno-sanitize-recover=all
 endif
 
-.PHONY: all test driver test-driver test-engine mixer probe test-e2e sign install-driver uninstall-driver clean FORCE
+.PHONY: all test driver test-driver test-engine test-engine-long mixer probe test-e2e sign install-driver uninstall-driver clean FORCE
 
 all: driver $(HARNESS) $(PROBE) $(MIXER)
 
@@ -88,14 +90,17 @@ $(PROBE): Tools/probe/probe.c $(IDENTITY) Shared/TestSignal.h | $(BUILD)
 
 probe: $(PROBE)
 
-$(BUILD)/engine-tests: Engine/Tests/tests.cpp $(ENGINE_CORE) $(ENGINE_HEADERS) | $(BUILD)
-	clang++ $(ENGINE_TEST_FLAGS) -o $@ Engine/Tests/tests.cpp $(ENGINE_CORE)
+$(BUILD)/engine-tests: $(ENGINE_TEST_SOURCES) Engine/Tests/Check.h $(ENGINE_CORE) $(ENGINE_HEADERS) | $(BUILD)
+	clang++ $(ENGINE_TEST_FLAGS) -o $@ $(ENGINE_TEST_SOURCES) $(ENGINE_CORE)
 
 $(BUILD)/engine-tests-sanitized: FORCE | $(BUILD)
-	clang++ $(ENGINE_TEST_FLAGS) -o $@ Engine/Tests/tests.cpp $(ENGINE_CORE)
+	clang++ $(ENGINE_TEST_FLAGS) -o $@ $(ENGINE_TEST_SOURCES) $(ENGINE_CORE)
 
 test-engine: $(ENGINE_TESTS)
 	$(ENGINE_TESTS)
+
+test-engine-long: $(ENGINE_TESTS)
+	$(ENGINE_TESTS) --long
 
 $(MIXER): Tools/mixer/main.cpp $(ENGINE_SOURCES) $(ENGINE_HEADERS) | $(BUILD)
 	clang++ $(CXXFLAGS) $(FRAMEWORKS) -o $@ Tools/mixer/main.cpp $(ENGINE_SOURCES)

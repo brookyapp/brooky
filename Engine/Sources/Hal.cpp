@@ -146,6 +146,13 @@ bool isAlive(AudioObjectID device)
     return get(device, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, alive) && alive != 0;
 }
 
+double nominalSampleRate(AudioObjectID device)
+{
+    Float64 rate = 0.0;
+    get(device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, rate);
+    return rate;
+}
+
 uint32_t bufferFrameSize(AudioObjectID device)
 {
     UInt32 frames = 0;

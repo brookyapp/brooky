@@ -1,10 +1,11 @@
 #include "Session.h"
 
 #include <algorithm>
-
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
+#include <time.h>
 
 #include "Identity.h"
 #include "TestSignal.h"
@@ -20,10 +21,28 @@ std::string rateText(double rate)
     return text;
 }
 
+// A steady clock that is safe to read on an IO thread.
+uint64_t nowNanos() noexcept { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
 }   // namespace
 
+struct Session::Input {
+    Session*                    session = nullptr;
+    uint32_t                    index = 0;
+    InputConfig::Kind           kind = InputConfig::Kind::Device;
+    DeviceInfo                  info;
+    uint32_t                    channels = 0;
+    uint32_t                    bufferFrames = 0;
+    AudioDeviceIOProcID         procID = nullptr;
+    bool                        started = false;
+    std::unique_ptr<float[]>    scratch;            // this input's capture thread only
+    std::atomic<double>         rateScalar{0.0};
+    // Synthetic sources; touched on the sink's IO thread only.
+    uint64_t                    frame = 0;          // next frame to generate
+    double                      carry = 0.0;        // fraction of a frame owed to the next block
+};
+
 Session::Session(const SessionConfig& config)
-    : strips_(config.strips)
 {
     const std::optional<DeviceInfo> sink = deviceForUID(AM_SINK_UID);
     if (!sink) {
@@ -34,75 +53,137 @@ Session::Session(const SessionConfig& config)
     if (sink_.outputChannels != 2 || !streamsAreFloat32(sink_.id, kAudioObjectPropertyScopeOutput)) {
         throw std::runtime_error("\"" AM_SINK_NAME "\" does not look like this project's driver");
     }
-
-    synthetic_ = config.testChannels > 0;
-    if (synthetic_) {
-        if (config.testChannels > AM_TEST_MAX_CHANNELS) {
-            throw std::runtime_error("the test source has at most " + std::to_string(AM_TEST_MAX_CHANNELS) + " channels");
-        }
-        input_.name = "test source";
-        input_.inputChannels = config.testChannels;
-        input_.sampleRate = sink_.sampleRate;
-    } else {
-        input_ = findInputDevice(config.input);
-        if (input_.uid == AM_OUT_UID) {
-            throw std::runtime_error("\"" AM_OUT_NAME "\" is the mixer's own output; feeding it back in would loop");
-        }
-        if (input_.sampleRate != sink_.sampleRate) {
-            throw std::runtime_error("\"" + input_.name + "\" runs at " + rateText(input_.sampleRate) + ", the mix at " +
-                                     rateText(sink_.sampleRate) + ". Mixing devices at different rates needs the resampler "
-                                     "(stage 3); until then set the device to " + rateText(sink_.sampleRate) +
-                                     " in Audio MIDI Setup.");
-        }
-        if (!streamsAreFloat32(input_.id, kAudioObjectPropertyScopeInput)) {
-            throw std::runtime_error("\"" + input_.name + "\" does not deliver 32-bit float samples");
-        }
-    }
-    channels_ = input_.inputChannels;
-
-    if (strips_.empty()) {
-        Strip strip;
-        if (channels_ >= 2) {
-            strip.kind = Strip::Kind::Stereo;
-            strip.left = 0;
-            strip.right = 1;
-        }
-        strips_.push_back(strip);
-    }
+    if (config.inputs.empty()) { throw std::runtime_error("there is nothing to mix: no input was given"); }
 
     // The IO buffer size is per process: this does not change what other apps
     // get from the same devices.
     sinkBuffer_ = setBufferFrameSize(sink_.id, config.bufferFrames);
-    inputBuffer_ = synthetic_ ? sinkBuffer_ : setBufferFrameSize(input_.id, config.bufferFrames);
-    if (sinkBuffer_ == 0 || inputBuffer_ == 0) { throw std::runtime_error("cannot read the devices' IO buffer size"); }
+    if (sinkBuffer_ == 0) { throw std::runtime_error("cannot read the IO buffer size of \"" AM_SINK_NAME "\""); }
 
     EngineConfig engine;
-    engine.inputChannels = channels_;
-    engine.strips = strips_;
-    engine.captureBlock = inputBuffer_;
+    engine.sessionRate = sink_.sampleRate;
     engine.slack = config.slack;
+
+    for (const InputConfig& wanted : config.inputs) {
+        auto input = std::make_unique<Input>();
+        input->session = this;
+        input->index = static_cast<uint32_t>(inputs_.size());
+        input->kind = wanted.kind;
+
+        SourceConfig source;
+        switch (wanted.kind) {
+            case InputConfig::Kind::TestCoded:
+                if (wanted.testChannels < 1 || wanted.testChannels > AM_TEST_MAX_CHANNELS) {
+                    throw std::runtime_error("the test source has 1 to " + std::to_string(AM_TEST_MAX_CHANNELS) + " channels");
+                }
+                input->info.name = "test source";
+                input->info.inputChannels = wanted.testChannels;
+                input->info.sampleRate = sink_.sampleRate;
+                input->bufferFrames = sinkBuffer_;
+                source.onMasterClock = true;
+                break;
+
+            case InputConfig::Kind::TestTone:
+                if (!(wanted.testRate >= 8000.0 && wanted.testRate <= 192000.0)) {
+                    throw std::runtime_error("the test tone's rate has to be 8000 to 192000 Hz");
+                }
+                input->info.name = "test tone";
+                input->info.inputChannels = 2;
+                input->info.sampleRate = wanted.testRate;
+                input->bufferFrames = static_cast<uint32_t>(std::ceil(sinkBuffer_ * wanted.testRate / sink_.sampleRate));
+                break;
+
+            case InputConfig::Kind::Device: {
+                input->info = findInputDevice(wanted.device);
+                const DeviceInfo& info = input->info;
+                if (info.uid == AM_OUT_UID) {
+                    throw std::runtime_error("\"" AM_OUT_NAME "\" is the mixer's own output; feeding it back in would loop");
+                }
+                for (const auto& other : inputs_) {
+                    if (other->kind == InputConfig::Kind::Device && other->info.uid == info.uid) {
+                        throw std::runtime_error("\"" + info.name + "\" is given twice; list each device once and add strips to it");
+                    }
+                }
+                if (!streamsAreFloat32(info.id, kAudioObjectPropertyScopeInput)) {
+                    throw std::runtime_error("\"" + info.name + "\" does not deliver 32-bit float samples");
+                }
+                const double ratio = info.sampleRate / sink_.sampleRate;
+                if (!(ratio >= 0.125 && ratio <= 8.0)) {
+                    throw std::runtime_error("\"" + info.name + "\" runs at " + rateText(info.sampleRate) +
+                                             ", too far from the mix's " + rateText(sink_.sampleRate));
+                }
+                // The same duration as the sink's buffer, at this device's rate.
+                const uint32_t asked = static_cast<uint32_t>(std::lround(config.bufferFrames * ratio));
+                input->bufferFrames = setBufferFrameSize(info.id, std::max<uint32_t>(asked, 1));
+                if (input->bufferFrames == 0) {
+                    throw std::runtime_error("cannot read the IO buffer size of \"" + info.name + "\"");
+                }
+                break;
+            }
+        }
+        input->channels = input->info.inputChannels;
+        input->scratch.reset(new float[static_cast<size_t>(EngineCore::kMaxBlock) * input->channels]());
+
+        source.channels = input->channels;
+        source.sampleRate = input->info.sampleRate;
+        source.captureBlock = input->bufferFrames;
+        engine.sources.push_back(source);
+
+        std::vector<Strip> strips = wanted.strips;
+        if (strips.empty()) {
+            Strip strip;
+            if (input->channels >= 2) {
+                strip.kind = Strip::Kind::Stereo;
+                strip.left = 0;
+                strip.right = 1;
+            }
+            strips.push_back(strip);
+        }
+        for (Strip& strip : strips) {
+            const uint32_t highest = std::max(strip.left, strip.kind == Strip::Kind::Stereo ? strip.right : strip.left);
+            if (highest >= input->channels) {
+                throw std::runtime_error("a strip uses channel " + std::to_string(highest + 1) + ", but \"" +
+                                         input->info.name + "\" has only " + std::to_string(input->channels));
+            }
+            strip.source = input->index;
+            strips_.push_back(strip);
+        }
+        inputs_.push_back(std::move(input));
+    }
+
+    engine.strips = strips_;
     try {
         core_ = std::make_unique<EngineCore>(engine);
     } catch (const std::invalid_argument& error) {
         throw std::runtime_error(error.what());
     }
-    scratch_.reset(new float[static_cast<size_t>(EngineCore::kMaxBlock) * channels_]());
 
     if (AudioDeviceCreateIOProcID(sink_.id, sinkProc, this, &sinkProcID_) != noErr) {
         throw std::runtime_error("cannot attach to \"" AM_SINK_NAME "\"");
     }
-    if (!synthetic_ && AudioDeviceCreateIOProcID(input_.id, captureProc, this, &captureProcID_) != noErr) {
-        AudioDeviceDestroyIOProcID(sink_.id, sinkProcID_);
-        throw std::runtime_error("cannot attach to \"" + input_.name + "\"");
+    for (const auto& input : inputs_) {
+        if (input->kind != InputConfig::Kind::Device) { continue; }
+        if (AudioDeviceCreateIOProcID(input->info.id, captureProc, input.get(), &input->procID) != noErr) {
+            teardown();
+            throw std::runtime_error("cannot attach to \"" + input->info.name + "\"");
+        }
     }
 }
 
-Session::~Session()
+Session::~Session() { teardown(); }
+
+void Session::teardown() noexcept
 {
     stop();
-    if (captureProcID_ != nullptr) { AudioDeviceDestroyIOProcID(input_.id, captureProcID_); }
-    if (sinkProcID_ != nullptr) { AudioDeviceDestroyIOProcID(sink_.id, sinkProcID_); }
+    for (const auto& input : inputs_) {
+        if (input->procID != nullptr) { AudioDeviceDestroyIOProcID(input->info.id, input->procID); input->procID = nullptr; }
+    }
+    if (sinkProcID_ != nullptr) { AudioDeviceDestroyIOProcID(sink_.id, sinkProcID_); sinkProcID_ = nullptr; }
 }
+
+const DeviceInfo& Session::input(uint32_t index) const noexcept { return inputs_[index]->info; }
+
+uint32_t Session::inputBufferFrames(uint32_t index) const noexcept { return inputs_[index]->bufferFrames; }
 
 void Session::start()
 {
@@ -112,11 +193,15 @@ void Session::start()
     if (AudioDeviceStart(sink_.id, sinkProcID_) != noErr) {
         throw std::runtime_error("cannot start \"" AM_SINK_NAME "\"");
     }
-    if (!synthetic_ && AudioDeviceStart(input_.id, captureProcID_) != noErr) {
-        AudioDeviceStop(sink_.id, sinkProcID_);
-        throw std::runtime_error("cannot start \"" + input_.name + "\"");
-    }
     running_ = true;
+    for (const auto& input : inputs_) {
+        if (input->procID == nullptr) { continue; }
+        if (AudioDeviceStart(input->info.id, input->procID) != noErr) {
+            stop();
+            throw std::runtime_error("cannot start \"" + input->info.name + "\"");
+        }
+        input->started = true;
+    }
 }
 
 void Session::stop() noexcept
@@ -125,31 +210,44 @@ void Session::stop() noexcept
     // The master first: if capture stopped first, the mix would play out the
     // cushion and count an underrun that is only an artefact of shutting down.
     AudioDeviceStop(sink_.id, sinkProcID_);
-    if (!synthetic_) { AudioDeviceStop(input_.id, captureProcID_); }
+    for (const auto& input : inputs_) {
+        if (input->started) { AudioDeviceStop(input->info.id, input->procID); input->started = false; }
+    }
     running_ = false;
 }
 
-bool Session::devicesAlive() const
+std::string Session::problem() const
 {
-    return isAlive(sink_.id) && (synthetic_ || isAlive(input_.id));
+    if (!isAlive(sink_.id)) { return "\"" AM_SINK_NAME "\" went away (the audio server restarted, or the driver was removed)"; }
+    for (const auto& input : inputs_) {
+        if (input->kind != InputConfig::Kind::Device) { continue; }
+        const DeviceInfo& info = input->info;
+        if (!isAlive(info.id)) { return "\"" + info.name + "\" went away (unplugged, or the audio server restarted)"; }
+        const double rate = nominalSampleRate(info.id);
+        if (rate != info.sampleRate) {
+            return "\"" + info.name + "\" changed its sample rate from " + rateText(info.sampleRate) + " to " + rateText(rate);
+        }
+    }
+    return {};
 }
 
-double Session::driftPPM() const noexcept
+double Session::halDriftPPM(uint32_t index) const noexcept
 {
     // A rate scalar is host ticks per frame, actual over nominal: a device
     // that runs fast has a scalar below 1.
-    const double input = inputRateScalar_.load(std::memory_order_relaxed);
+    const double input = inputs_[index]->rateScalar.load(std::memory_order_relaxed);
     const double sink = sinkRateScalar_.load(std::memory_order_relaxed);
     if (input <= 0.0 || sink <= 0.0) { return 0.0; }
     return (sink / input - 1.0) * 1e6;
 }
 
-// Realtime: the input device's IO thread.
+// Realtime: an input device's IO thread.
 OSStatus Session::captureProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList* inInputData,
                               const AudioTimeStamp* inInputTime, AudioBufferList* outOutputData, const AudioTimeStamp*,
                               void* inContext)
 {
-    auto* self = static_cast<Session*>(inContext);
+    auto* input = static_cast<Input*>(inContext);
+    EngineCore& core = *input->session->core_;
 
     // An interface such as the HX Stomp has outputs too, and this callback is
     // handed their buffers. We only capture, so play explicit silence there.
@@ -162,17 +260,18 @@ OSStatus Session::captureProc(AudioObjectID, const AudioTimeStamp*, const AudioB
 
     if (inInputData == nullptr || inInputData->mNumberBuffers == 0) { return noErr; }
     if (inInputTime != nullptr && (inInputTime->mFlags & kAudioTimeStampRateScalarValid)) {
-        self->inputRateScalar_.store(inInputTime->mRateScalar, std::memory_order_relaxed);
+        input->rateScalar.store(inInputTime->mRateScalar, std::memory_order_relaxed);
     }
 
-    const uint32_t channels = self->channels_;
+    const uint32_t channels = input->channels;
     const AudioBuffer& first = inInputData->mBuffers[0];
     if (first.mData == nullptr || first.mNumberChannels == 0) { return noErr; }
     const uint32_t frames = first.mDataByteSize / (first.mNumberChannels * static_cast<uint32_t>(sizeof(float)));
+    const uint64_t now = nowNanos();
 
     // The usual case: one stream that already holds every channel interleaved.
     if (inInputData->mNumberBuffers == 1 && first.mNumberChannels == channels) {
-        self->core_->capture(static_cast<const float*>(first.mData), frames);
+        core.capture(input->index, static_cast<const float*>(first.mData), frames, now);
         return noErr;
     }
 
@@ -188,18 +287,51 @@ OSStatus Session::captureProc(AudioObjectID, const AudioTimeStamp*, const AudioB
             for (uint32_t c = 0; c < width && channel < channels; ++c, ++channel) {
                 for (uint32_t i = 0; i < chunk; ++i) {
                     const bool present = source != nullptr && done + i < held;
-                    self->scratch_[static_cast<size_t>(i) * channels + channel] =
+                    input->scratch[static_cast<size_t>(i) * channels + channel] =
                         present ? source[static_cast<size_t>(done + i) * width + c] : 0.0f;
                 }
             }
         }
         for (; channel < channels; ++channel) {
-            for (uint32_t i = 0; i < chunk; ++i) { self->scratch_[static_cast<size_t>(i) * channels + channel] = 0.0f; }
+            for (uint32_t i = 0; i < chunk; ++i) { input->scratch[static_cast<size_t>(i) * channels + channel] = 0.0f; }
         }
-        self->core_->capture(self->scratch_.get(), chunk);
+        core.capture(input->index, input->scratch.get(), chunk, now);
         done += chunk;
     }
     return noErr;
+}
+
+// Realtime, the sink's IO thread: what a synthetic source "records" during
+// one master block of `sinkFrames`.
+void Session::generate(Input& input, uint32_t sinkFrames, uint64_t now) noexcept
+{
+    const uint32_t channels = input.channels;
+    // A tone source pretends to be a device at its own rate, so it delivers
+    // a different, generally fractional, number of frames per master block.
+    const double owed = input.carry + sinkFrames * input.info.sampleRate / sink_.sampleRate;
+    uint32_t frames = static_cast<uint32_t>(owed);
+    input.carry = owed - frames;
+
+    while (frames > 0) {
+        const uint32_t chunk = std::min(frames, EngineCore::kMaxBlock);
+        float* out = input.scratch.get();
+        if (input.kind == InputConfig::Kind::TestCoded) {
+            for (uint32_t i = 0; i < chunk; ++i) {
+                for (uint32_t c = 0; c < channels; ++c) { out[static_cast<size_t>(i) * channels + c] = AMTestSample(input.frame + i, c); }
+            }
+        } else {
+            const double left = 2.0 * M_PI * AM_TEST_TONE_LEFT_HZ / input.info.sampleRate;
+            const double right = 2.0 * M_PI * AM_TEST_TONE_RIGHT_HZ / input.info.sampleRate;
+            for (uint32_t i = 0; i < chunk; ++i) {
+                const double n = static_cast<double>(input.frame + i);
+                out[2 * i]     = static_cast<float>(AM_TEST_TONE_AMPLITUDE * std::sin(left * n));
+                out[2 * i + 1] = static_cast<float>(AM_TEST_TONE_AMPLITUDE * std::sin(right * n));
+            }
+        }
+        core_->capture(input.index, out, chunk, now);
+        input.frame += chunk;
+        frames -= chunk;
+    }
 }
 
 // Realtime: the sink's IO thread, the master clock.
@@ -215,24 +347,12 @@ OSStatus Session::sinkProc(AudioObjectID, const AudioTimeStamp*, const AudioBuff
     AudioBuffer& buffer = outOutputData->mBuffers[0];
     if (buffer.mData == nullptr || buffer.mNumberChannels != 2) { return noErr; }
     const uint32_t frames = buffer.mDataByteSize / (2 * static_cast<uint32_t>(sizeof(float)));
+    const uint64_t now = nowNanos();
 
-    if (self->synthetic_) {
-        const uint32_t channels = self->channels_;
-        for (uint32_t done = 0; done < frames;) {
-            const uint32_t chunk = std::min(frames - done, EngineCore::kMaxBlock);
-            for (uint32_t i = 0; i < chunk; ++i) {
-                for (uint32_t c = 0; c < channels; ++c) {
-                    self->scratch_[static_cast<size_t>(i) * channels + c] = AMTestSample(self->syntheticFrame_ + i, c);
-                }
-            }
-            self->core_->capture(self->scratch_.get(), chunk);
-            self->syntheticFrame_ += chunk;
-            done += chunk;
-        }
-        self->inputRateScalar_.store(self->sinkRateScalar_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    for (const auto& input : self->inputs_) {
+        if (input->kind != InputConfig::Kind::Device) { self->generate(*input, frames, now); }
     }
-
-    self->core_->render(static_cast<float*>(buffer.mData), frames);
+    self->core_->render(static_cast<float*>(buffer.mData), frames, now);
     return noErr;
 }
 

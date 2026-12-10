@@ -1,8 +1,8 @@
 // Mixer.h — strips and the stereo Send bus.
 //
-// A strip takes one channel (mono) or any two channels (stereo) of the input
-// device and places them in the stereo mix. A stereo strip never blends its
-// two sides: left stays left and right stays right.
+// A strip takes one channel (mono) or any two channels (stereo) of one source
+// — an input device — and places them in the stereo mix. A stereo strip never
+// blends its two sides: left stays left and right stays right.
 
 #pragma once
 
@@ -15,6 +15,7 @@ namespace am {
 struct Strip {
     enum class Kind : uint8_t { Mono, Stereo };
 
+    uint32_t    source = 0;     // which input device, counted from 0
     Kind        kind = Kind::Mono;
     uint32_t    left = 0;       // source channel, counted from 0; a mono strip's only channel
     uint32_t    right = 0;      // source channel of a stereo strip's right side
@@ -36,28 +37,33 @@ struct StripGains { float left; float right; };
 StripGains stripGains(const Strip& strip) noexcept;
 
 // Parses "mono:CH[:gain=DB][:pan=P][:mute]" or "stereo:L/R[:gain=DB][:pan=P][:mute]".
-// Channels are counted from 1, as users see them. Throws std::invalid_argument.
+// Channels are counted from 1, as users see them. The source is left at 0.
+// Throws std::invalid_argument.
 Strip parseStrip(const std::string& spec);
 
 class Mixer {
 public:
-    // Throws std::invalid_argument if a strip names a channel the input lacks.
-    Mixer(uint32_t inputChannels, const std::vector<Strip>& strips);
+    // `sourceChannels[s]` is the channel count of source s. Throws
+    // std::invalid_argument if a strip names a source or channel that does
+    // not exist.
+    Mixer(const std::vector<uint32_t>& sourceChannels, const std::vector<Strip>& strips);
 
-    uint32_t inputChannels() const noexcept { return inputChannels_; }
+    uint32_t sources() const noexcept { return static_cast<uint32_t>(sourceChannels_.size()); }
+    uint32_t channels(uint32_t source) const noexcept { return sourceChannels_[source]; }
 
-    // Realtime. `in` holds `frames` interleaved frames of inputChannels();
-    // `out` receives `frames` interleaved stereo frames.
+    // Realtime. `inputs[s]` holds `frames` interleaved frames of source s, or
+    // is null while that source has nothing to give; its strips are then
+    // left out. `out` receives `frames` interleaved stereo frames.
     //
     // A single stereo strip at 0 dB with centred balance copies its two source
     // channels through bit for bit.
-    void process(const float* in, float* out, uint32_t frames) const noexcept;
+    void process(const float* const* inputs, float* out, uint32_t frames) const noexcept;
 
 private:
-    struct Route { uint32_t sourceLeft, sourceRight; float gainLeft, gainRight; };
+    struct Route { uint32_t source, sourceLeft, sourceRight; float gainLeft, gainRight; };
 
-    uint32_t            inputChannels_;
-    std::vector<Route>  routes_;    // muted strips are left out
+    std::vector<uint32_t>   sourceChannels_;
+    std::vector<Route>      routes_;    // muted strips are left out
 };
 
 }   // namespace am

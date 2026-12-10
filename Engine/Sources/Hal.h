@@ -35,6 +35,9 @@ std::string firmwareVersion(AudioObjectID device);
 
 bool isAlive(AudioObjectID device);
 
+// 0 if it cannot be read.
+double nominalSampleRate(AudioObjectID device);
+
 uint32_t bufferFrameSize(AudioObjectID device);
 // Asks for `frames` and returns what the device actually uses afterwards.
 uint32_t setBufferFrameSize(AudioObjectID device, uint32_t frames);

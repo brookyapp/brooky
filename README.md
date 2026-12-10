@@ -2,7 +2,7 @@
 
 An open-source mixer for macOS (in design): several physical audio sources → channel selection and mixing → a virtual audio input for Zoom, OBS, DAWs and any other app.
 
-**Status: early development.** The virtual-device driver works (stage 1), and a command-line engine mixes one input device into it (stage 2). Mixing several devices, monitoring and the app itself are still to come. See the [design](docs/design.md) and the [roadmap](docs/roadmap.md).
+**Status: early development.** The virtual-device driver works (stage 1), and a command-line engine mixes several input devices into it, each on its own clock and at its own sample rate (stages 2–3). Monitoring and the app itself are still to come. See the [design](docs/design.md) and the [roadmap](docs/roadmap.md).
 
 ## Why
 
@@ -21,7 +21,7 @@ Planned features:
 
 - [Research](docs/research.md) (checked 15 November 2026): existing solutions and their limits, system APIs, architecture options, effort estimates, acceptance criteria.
 - [Design](docs/design.md): a standalone app with its own virtual device installed without SIP changes, multichannel capture, clock domains and sample-rate handling, lessons from OpenConnct.
-- [Roadmap](docs/roadmap.md): stages 0–2 — repository skeleton, the loopback driver that publishes the virtual input, and the single-device engine — with what was built and measured.
+- [Roadmap](docs/roadmap.md): stages 0–3 — repository skeleton, the loopback driver that publishes the virtual input, the engine, and mixing several devices on their own clocks — with what was built and measured.
 
 Key findings so far:
 
@@ -45,19 +45,25 @@ Installing the development driver needs an administrator password and briefly re
 
 ```bash
 make install-driver     # ad-hoc sign, copy to /Library/Audio/Plug-Ins/HAL, restart coreaudiod
-make test-e2e           # route test audio through the installed driver and check every channel
+make test-e2e           # route test audio through the installed driver: every channel, and the resampler
 make uninstall-driver
 ```
 
-With the driver installed, `build/mixer` mixes one input device into the virtual input "Audio Mixer Out", which any app can then select as its microphone:
+With the driver installed, `build/mixer` mixes input devices into the virtual input "Audio Mixer Out", which any app can then select as its microphone:
 
 ```bash
 build/mixer devices                                        # what is connected
 build/mixer run --input "HX Stomp" --strip stereo:1/2      # a stereo pair, left and right kept apart
-build/mixer run --input "MacBook" --strip mono:1:gain=-6   # a mono source in the centre, 6 dB down
+build/mixer run --input "HX Stomp" --strip stereo:1/2 --input "MacBook" --strip mono:1:gain=-6
 ```
 
-A strip is `mono:CH` or `stereo:L/R` with optional `:gain=DB`, `:pan=P` (−1 left … 1 right) and `:mute`; any channels of the device can be used, and `--strip` can be repeated. The input device has to run at 48 kHz for now, and because its clock and the virtual device's drift apart there is a short gap or skip from time to time (about every 20 minutes with a MacBook's built-in microphone). The resampler in stage 3 removes both limits.
+The last line is the main use case: a stereo guitar from an interface plus a separate microphone in the centre, 6 dB down.
+
+- `--input` takes a device's UID or part of its name and can be repeated. Each device keeps its own sample rate — a 44.1 kHz microphone, a 16 kHz headset and a 96 kHz interface mix together — and none of them is reconfigured.
+- A strip is `mono:CH` or `stereo:L/R` with optional `:gain=DB`, `:pan=P` (−1 left … 1 right) and `:mute`. It takes its channels from the `--input` before it; any channels can be used, and `--strip` can be repeated.
+- Every device runs on its own clock. The engine follows each one by resampling it by a few parts per million, so nothing is dropped or repeated however long it runs. The status lines show, per device, how far it is from its intended cushion and the clock difference the engine has measured.
+
+`make test-engine-long` adds a simulated two-hour run to the engine tests.
 
 ## License
 

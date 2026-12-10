@@ -98,31 +98,37 @@ Strip parseStrip(const std::string& spec)
     return strip;
 }
 
-Mixer::Mixer(uint32_t inputChannels, const std::vector<Strip>& strips)
-    : inputChannels_(inputChannels)
+Mixer::Mixer(const std::vector<uint32_t>& sourceChannels, const std::vector<Strip>& strips)
+    : sourceChannels_(sourceChannels)
 {
-    if (inputChannels == 0) { throw std::invalid_argument("the input has no channels"); }
+    if (sourceChannels.empty()) { throw std::invalid_argument("there is no input"); }
+    for (uint32_t channels : sourceChannels) {
+        if (channels == 0) { throw std::invalid_argument("an input has no channels"); }
+    }
     for (const Strip& strip : strips) {
+        if (strip.source >= sourceChannels.size()) {
+            throw std::invalid_argument("a strip uses input " + std::to_string(strip.source + 1) + ", but there are only " +
+                                        std::to_string(sourceChannels.size()));
+        }
+        const uint32_t channels = sourceChannels[strip.source];
         const uint32_t right = strip.kind == Strip::Kind::Stereo ? strip.right : strip.left;
-        if (strip.left >= inputChannels || right >= inputChannels) {
+        if (strip.left >= channels || right >= channels) {
             throw std::invalid_argument("a strip uses channel " + std::to_string(std::max(strip.left, right) + 1) +
-                                        ", but the input has only " + std::to_string(inputChannels));
+                                        ", but the input has only " + std::to_string(channels));
         }
         if (strip.mute) { continue; }
         const StripGains gains = stripGains(strip);
-        routes_.push_back({ strip.left, right, gains.left, gains.right });
+        routes_.push_back({ strip.source, strip.left, right, gains.left, gains.right });
     }
 }
 
-void Mixer::process(const float* in, float* out, uint32_t frames) const noexcept
+void Mixer::process(const float* const* inputs, float* out, uint32_t frames) const noexcept
 {
-    if (routes_.empty()) {
-        std::memset(out, 0, static_cast<size_t>(frames) * 2 * sizeof(float));
-        return;
-    }
-    const size_t stride = inputChannels_;
     bool first = true;
     for (const Route& route : routes_) {
+        const float* in = inputs[route.source];
+        if (in == nullptr) { continue; }
+        const size_t stride = sourceChannels_[route.source];
         const float* left = in + route.sourceLeft;
         const float* right = in + route.sourceRight;
         if (first) {
@@ -139,6 +145,7 @@ void Mixer::process(const float* in, float* out, uint32_t frames) const noexcept
             }
         }
     }
+    if (first) { std::memset(out, 0, static_cast<size_t>(frames) * 2 * sizeof(float)); }
 }
 
 }   // namespace am
