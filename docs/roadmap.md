@@ -1,15 +1,15 @@
-# Roadmap: stages 0–1 — skeleton and loopback driver
+# Roadmap: stages 0–2 — skeleton, loopback driver, single-device engine
 
-Draft, **November 2026**. Details stages 0 and 1 from the [design, §7](design.md#7-roadmap). Estimates are guidelines, not commitments.
+Last updated **December 2026**. Details stages 0–2 from the [design, §7](design.md#7-roadmap) and records what was built and measured. Estimates are guidelines, not commitments.
 
-**Goal of these stages:** our virtual input appears in the system. A test utility writes audio into it, and any app (QuickTime, Zoom) records that audio bit-exact. No mixer, UI or device capture yet.
+**Where things stand:** stages 0–2 are done, except for the checks that need hardware or a person (listed at the end of stages 1 and 2). Our virtual input exists in the system, and a command-line engine captures one input device, mixes any of its channels into stereo and feeds the virtual input. Next is stage 3: several devices on different clocks.
 
 ## Development requirements
 
 - macOS 14 or later, Apple Silicon or Intel.
 - Xcode 26 (Apple clang, Swift 6) and its command-line tools.
 - Administrator rights to install the driver locally.
-- A code-signing identity may be required to load the driver — see step 1.1.
+- No code-signing identity: an ad-hoc signature is enough for development (step 1.1).
 
 ## Stage 0. Repository skeleton (0.5–1 day)
 
@@ -17,28 +17,32 @@ Draft, **November 2026**. Details stages 0 and 1 from the [design, §7](design.m
 
 ```
 Driver/                 C11 AudioServerPlugIn → AudioMixer.driver
-  Sources/              plugin.c, objects.c, io.c, ring.h …
-  Info.plist
+  Sources/plugin.c      the whole driver, one file
+  Info.plist.in         filled in from Shared/Identity.h by the Makefile
 Shared/
-  Identity.h            names, UIDs, bundle IDs — in one place
+  Identity.h            names, UIDs, bundle IDs, driver version — in one place
+  TestSignal.h          test signal whose samples say which channel and frame they are
+Engine/                 C++ engine (stage 2)
+  Sources/              FrameFifo, Mixer, EngineCore — no Core Audio; Hal, Session — the HAL side
+  Tests/                engine tests, no hardware needed
 Tools/
   hal-harness/          loads the driver with a fake host, no sudo
-  probe/                tone → hidden output → virtual input → compare
-Engine/                 (stage 2) C++ real-time core
+  probe/                checks the installed driver end to end
+  mixer/                the engine as a command-line tool
 App/                    (stage 5) SwiftUI app
 scripts/
-  install-driver-dev.sh
-  uninstall-driver-dev.sh
+  install-driver-dev.sh, uninstall-driver-dev.sh
+  test-e2e.sh           routing test through the installed driver
 Makefile
 .github/workflows/ci.yml
 ```
 
 ### Build
 
-- **Make + clang** for the driver and tools. The driver is a single C bundle with no dependencies; an Xcode project would be overkill and reads poorly in diffs.
-- Driver flags: `-std=c11 -Wall -Wextra -Werror -O2`, universal (`-arch arm64 -arch x86_64`), `-mmacosx-version-min=14.0`.
-- Targets: `make driver`, `make test-driver`, `make probe`, `make install-driver`, `make uninstall-driver`, `make clean`.
-- **How to build the app** (Xcode project, XcodeGen or SwiftPM) is decided in stage 2, once there is Swift code. Not needed yet.
+- **Make + clang** for the driver, the engine and the tools. None of them has dependencies; an Xcode project would be overkill and reads poorly in diffs.
+- Flags: `-std=c11` (driver, C tools) or `-std=c++20` (engine), `-Wall -Wextra -Werror -O2`, universal (`-arch arm64 -arch x86_64`), `-mmacosx-version-min=14.0`.
+- Targets: `make` (everything), `make test` (`test-driver` + `test-engine`), `make test-e2e`, `make install-driver`, `make uninstall-driver`, `make clean`. `make test-engine SANITIZE=thread` builds and runs the engine tests under a sanitizer.
+- **How to build the app** (Xcode project, XcodeGen or SwiftPM) is decided when the SwiftUI app starts in stage 5. Stage 2 turned out not to need Swift.
 
 ### Identifiers
 
@@ -54,7 +58,7 @@ Zoom and other apps remember a device **by UID**. The UID must therefore be fina
 
 ### CI
 
-GitHub Actions, `macos-15` runner: `make driver test-driver probe` without signing. This catches compile errors and driver regressions. CI does not check loading into a real `coreaudiod`.
+GitHub Actions, `macos-15` runner: build everything, run the driver against the fake host, run the engine tests three times (plain, ThreadSanitizer, AddressSanitizer + UBSan), then ad-hoc sign the driver. CI has no audio devices and cannot install a driver, so loading into a real `coreaudiod` and `make test-e2e` are checked locally.
 
 ### Done when
 
@@ -103,7 +107,7 @@ The devices have no volume or mute controls: levels belong to the app.
 - **Read** (input): returns the frame for the requested input sample time only if the slot's tag matches. **Silence** otherwise — the frame was never written, was already overwritten, or the writer stopped or crashed.
 
   The tags make a separate "writer is stale" timer unnecessary: once the input's time passes the last written frame, tags stop matching. They also rule out garbage from stale ring contents at startup or after a pause.
-- Writer and reader run on different IO threads. Each slot works as a small sequence lock (invalidate tag → write samples → publish tag; the reader checks the tag before and after copying), so a reader never gets a torn frame with L and R from different moments.
+- Writer and reader run on different IO threads and never block each other. A stereo Float32 frame is 8 bytes and is stored as **one atomic 64-bit word**, so a frame with L and R from different moments cannot exist. Each slot also works as a small sequence lock (invalidate tag → store frame → publish tag; the reader checks the tag before and after loading the frame), so a reader never takes a frame that belongs to another sample time.
 - The ring is cleared when the driver initializes.
 - On the I/O path: no allocation, locks, logging or CF calls.
 
@@ -123,7 +127,24 @@ Checks:
 - a stream written in 512-frame blocks and read in 333-frame blocks matches exactly;
 - writer and reader on separate threads, including reads at the very edge of the ring: every frame is exact or silent, **never torn**. A build without the reader's second tag check produces hundreds of torn frames per run, so the test does catch the race.
 
-**Result (November 2026):** 582 checks pass, repeatably.
+**Result (November 2026):** 582 checks pass, repeatably. After the December review below: 600.
+
+### Driver review (December 2026)
+
+A second, careful read of the driver before building on it. Nothing was found that had caused wrong audio, but four things were tightened:
+
+| Finding | Change |
+|---|---|
+| The ring copied samples with `memcpy` from two threads at once. That is a data race by the letter of the C standard; it only worked because the compiler happened not to reorder the reads around the tag checks | Frames are stored as atomic 64-bit words with the orderings from Boehm's seqlock paper. Correct by construction, and torn frames are impossible rather than detected |
+| The "empty slot" tag was −1, but sample times can be slightly negative right after the first `StartIO`, so −1 is a real sample time | The tag is now `INT64_MIN`; the fake host also tests a loop across time zero |
+| The timeline origin was a plain variable read on the IO threads | Atomic |
+| The install script checked the signature of the source bundle and then copied it; the source could change in between | It now verifies the root-owned copy it is about to install, and installs nothing if that fails |
+
+Also added: the driver reports its version (`kAudioObjectPropertyFirmwareVersion`), which is what lets the app offer an update without guessing ([design, §5](design.md#updates)).
+
+Checked along the way and left as is: the timeline is never reset, so a sample time is never reused and stale ring contents can never match a later read; the ring (16,384 frames) is long enough for the largest IO buffers the HAL allows (4,096 frames) on both sides at once; sleep does not break the timeline because the host clock stops with it.
+
+Verification: 600 fake-host checks pass on arm64, on the x86_64 slice under Rosetta, and with AddressSanitizer + UBSan. A build without the reader's second tag check still fails the race test with hundreds of wrong frames, so that test still earns its place.
 
 ### 1.5 `probe` utility and installation (1–2 days)
 
@@ -169,6 +190,51 @@ Checks:
 | `coreaudiod` does not pick up a new version | `killall coreaudiod`; reboot as a last resort |
 | Conflict with an installed Loopback (ARK) | Unique UIDs and bundle ID; check both sets of devices are visible at once |
 
-## After stage 1
+## Stage 2. Engine with one input device (December 2026)
 
-Stage 2 from the [design](design.md#7-roadmap): the engine with one clock domain — HX Stomp → strips → hidden output, with L-only/R-only tests and all 8 HX channels. It needs an HX Stomp connected.
+**Goal:** capture one device in full, build mono and stereo strips from any of its channels, mix them into stereo and play the mix into the hidden sink, so that "Audio Mixer Out" carries it. The virtual device is the master clock. No resampler yet: the input device has to run at 48 kHz.
+
+### What was built
+
+- **`FrameFifo`** — lock-free FIFO of interleaved frames between the capture thread and the master thread.
+- **`Mixer`** — strips to a stereo bus. A mono strip is panned with a constant-power law (−3 dB at the centre, full level and exact silence at the ends). A stereo strip has balance and never blends its sides; alone at 0 dB and centred it passes its two channels through bit for bit.
+- **`EngineCore`** — capture → FIFO → mix, with peak meters and counters. It contains no Core Audio, so the tests drive it directly.
+- **`Hal` / `Session`** — find devices, set IO buffer sizes, run the two IO callbacks. Handles devices that present their channels as one stream or as several.
+- **`mixer`** — the command-line tool: `mixer devices`, `mixer run --input … --strip …`. Prints the FIFO fill, events, measured clock drift and levels every second.
+- **Test signal** (`Shared/TestSignal.h`) — every sample encodes its source channel and frame number exactly. A recording of the mix therefore shows which channel went where and whether a single frame was lost or repeated. `mixer run --test-input 8` generates it as a stand-in for an 8-channel interface, and `probe --decode L,R` checks the recording.
+
+### Two clocks without a resampler
+
+The input device and the virtual device both run "at 48 kHz", but on different clocks, so they drift apart by a few frames per second. Stage 2 only absorbs this for a while:
+
+- The mix starts once the FIFO holds a cushion of one master buffer + one capture buffer + a slack (default 128 frames). With 256-frame buffers that is 640 frames, 13.3 ms.
+- If the input is slower, the FIFO eventually runs dry: the mix goes silent for a few milliseconds while the cushion is rebuilt, then continues with the very next frame.
+- If the input is faster, the FIFO grows; past a high mark the oldest frames are dropped.
+
+Both are audible and both are counted. How often they happen depends on the drift and on the slack: at the 6 ppm measured below, about every 20 minutes; at 50 ppm, every 2–3 minutes. Stage 3 replaces this with a resampler that follows the drift, and then neither happens.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| Engine tests (`make test-engine`), no hardware | 132 checks pass; also under ThreadSanitizer and AddressSanitizer + UBSan |
+| Every one of 8 channels, hard left and hard right | It appears on that side only, untouched; the other side is exactly silent |
+| Every ordered pair of 8 channels as a stereo strip | Left carries the first, right the second, bit for bit — including non-neighbouring and swapped pairs |
+| L-only source through a stereo strip | Nothing in the right side |
+| Mix of several strips with gains and pans | Matches a double-precision reference within 2·10⁻⁶ |
+| Simulated clocks: equal rates with five block-size combinations, late capture callbacks | No frame lost in two simulated minutes each |
+| Simulated clocks: input 100 ppm fast or slow for ten minutes | Only the expected trims or gaps; every frame is whole and in order between them |
+| Capture and master on real threads, starved and flooded at random | Millions of frames, none torn |
+| **Through the real HAL and the installed driver** (`make test-e2e`): 24 routing cases with the 8-channel test source, recorded from "Audio Mixer Out" | All pass: the expected channel on each side, every frame in order, about 96,000 frames per case. A deliberately wrong expectation fails |
+| Real device: MacBook Air microphone → mono strip → "Audio Mixer Out" | Five minutes, 14.5 million frames, no gap and no skip. The mix sits 3.0 dB below the input on both sides, as the pan law says. The HAL measures the microphone's clock at **+6.4 ppm** against the virtual device (5.7–7.4 over the run): one frame gained about every 3 s. At that rate the FIFO would be trimmed roughly every 20 minutes — calculated, not observed |
+| Refusals | A 44.1 kHz device, the mixer's own output as input, and a strip beyond the device's channels are each rejected with an explanation |
+
+### Still to check
+
+- **With an HX Stomp connected** (none was available): `mixer devices` shows 8 inputs; `mixer run --input "HX Stomp" --strip stereo:1/2` carries the guitar in stereo; each of the 8 channels shows up on its own meter; the measured drift.
+- By ear in Zoom or QuickTime: the mix is clean between the counted events.
+- A long run on real hardware to see how often gaps and skips actually occur.
+
+## After stage 2
+
+Stage 3 from the [design](design.md#7-roadmap): several devices at once, each on its own clock and possibly at its own rate — a FIFO, a drift controller and a windowed-sinc resampler per device. This is what makes "HX Stomp + a separate microphone" work, and it removes the periodic gap or skip of stage 2.

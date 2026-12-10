@@ -13,9 +13,15 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Build driver and tools
-        run: make driver probe
+      - name: Build driver, engine and tools
+        run: make all
       - name: Test driver against the fake host
         run: make test-driver
+      - name: Test engine
+        run: make test-engine
+      - name: Test engine under ThreadSanitizer
+        run: make test-engine SANITIZE=thread
+      - name: Test engine under AddressSanitizer and UBSan
+        run: make test-engine SANITIZE=address,undefined
       - name: Ad-hoc sign
         run: make sign

@@ -1,7 +1,8 @@
 // probe.c — end-to-end check of the installed driver through the real HAL.
 //
-// Usage: probe [seconds]            loop test (default 5 s)
-//        probe --listen [seconds]   only record; report anything non-silent
+// Usage: probe [seconds]                loop test (default 5 s)
+//        probe --listen [seconds]       only record; report anything non-silent
+//        probe --decode L,R [seconds]   only record; check which test channels arrive
 //
 // The loop test plays a pseudo-random stereo signal into the hidden
 // "Audio Mixer Sink" and records "Audio Mixer Out" at the same time. Every
@@ -11,6 +12,12 @@
 //
 // --listen shows what the input delivers when nobody is writing, e.g. after
 // a writer was killed: it must be silence.
+//
+// --decode checks a mix made from the coded test signal (`mixer run
+// --test-input`, see Shared/TestSignal.h). L and R name the source channel
+// expected in the left and right of "Audio Mixer Out", counted from 1, or 0
+// for silence. It passes if each side carries exactly that channel with every
+// frame in order.
 //
 // Capturing from an input needs microphone permission for the app that runs
 // this tool (Terminal, an IDE, ...). Without it macOS delivers silence.
@@ -24,6 +31,7 @@
 #include <unistd.h>
 
 #include "Identity.h"
+#include "TestSignal.h"
 
 enum { kMaxSeconds = 24 * 3600 };
 
@@ -50,7 +58,45 @@ typedef struct {
     UInt64          recorded;
     UInt64          firstInputHost, lastInputHost;
     UInt64          exact, dropped, wrong, nonZero;
+
+    // --decode, per side of the recorded stereo
+    Boolean         decode;
+    struct Side {
+        UInt64      coded;                          // coded samples
+        UInt64      perChannel[AM_TEST_MAX_CHANNELS];
+        UInt64      silent, other;                  // zero / neither zero nor coded
+        UInt64      jumps;                          // coded frame index did not follow on
+        UInt64      silentInside;                   // zeros after the first coded sample
+        Boolean     haveLast;
+        UInt32      last;
+    } side[2];
+    UInt64          misaligned;                     // both sides coded, different frames
 } Probe;
+
+static void DecodeFrame(Probe* p, Float32 l, Float32 r)
+{
+    const Float32 v[2] = { l, r };
+    UInt32 frame[2] = { 0, 0 };
+    Boolean coded[2] = { false, false };
+    for (int s = 0; s < 2; ++s) {
+        struct Side* side = &p->side[s];
+        UInt32 channel = 0;
+        if (v[s] == 0.0f) {
+            side->silent++;
+            side->silentInside += side->haveLast;
+        } else if (AMTestDecode(v[s], &frame[s], &channel)) {
+            coded[s] = true;
+            side->coded++;
+            side->perChannel[channel]++;
+            if (side->haveLast && frame[s] != ((side->last + 1) & (AM_TEST_FRAME_PERIOD - 1))) { side->jumps++; }
+            side->last = frame[s];
+            side->haveLast = true;
+        } else {
+            side->other++;
+        }
+    }
+    if (coded[0] && coded[1] && frame[0] != frame[1]) { p->misaligned++; }
+}
 
 static OSStatus SinkProc(AudioObjectID dev, const AudioTimeStamp* now, const AudioBufferList* in,
                          const AudioTimeStamp* inTime, AudioBufferList* out, const AudioTimeStamp* outTime, void* ctx)
@@ -103,6 +149,7 @@ static OSStatus InputProc(AudioObjectID dev, const AudioTimeStamp* now, const Au
     for (UInt32 i = 0; i < frames; ++i) {
         const Float32 l = s[i * ch], r = ch > 1 ? s[i * ch + 1] : 0.0f;
         p->nonZero += (l != 0.0f) + (r != 0.0f);
+        if (p->decode) { DecodeFrame(p, l, r); continue; }
         if (!started) { continue; }
 
         // The frame recorded at input sample time T is signal frame
@@ -128,10 +175,38 @@ static AudioObjectID DeviceForUID(const char* uidString)
     return dev;
 }
 
+// Checks one side of a --decode run against the expected source channel
+// (1-based, 0 = silence) and prints what it carried.
+static Boolean ReportSide(const char* name, const struct Side* side, int expected)
+{
+    printf("%s: %llu coded samples", name, (unsigned long long)side->coded);
+    for (UInt32 c = 0; c < AM_TEST_MAX_CHANNELS; ++c) {
+        if (side->perChannel[c]) { printf(" [channel %u: %llu]", c + 1, (unsigned long long)side->perChannel[c]); }
+    }
+    printf(", %llu silent, %llu other, %llu jumps, %llu silent in between\n", (unsigned long long)side->silent,
+           (unsigned long long)side->other, (unsigned long long)side->jumps, (unsigned long long)side->silentInside);
+    if (expected == 0) { return side->coded == 0 && side->other == 0 && side->silent > 0; }
+    return side->coded > 0 && side->perChannel[expected - 1] == side->coded && side->other == 0 &&
+           side->jumps == 0 && side->silentInside == 0;
+}
+
 int main(int argc, char** argv)
 {
-    const Boolean listen = argc > 1 && strcmp(argv[1], "--listen") == 0;
-    if (listen) { argc--; argv++; }
+    static Probe p;
+    int expected[2] = { 0, 0 };
+    const Boolean decode = argc > 2 && strcmp(argv[1], "--decode") == 0;
+    if (decode) {
+        if (sscanf(argv[2], "%d,%d", &expected[0], &expected[1]) != 2 ||
+            expected[0] < 0 || expected[0] > (int)AM_TEST_MAX_CHANNELS ||
+            expected[1] < 0 || expected[1] > (int)AM_TEST_MAX_CHANNELS) {
+            fprintf(stderr, "--decode needs L,R: source channels 1..%u, or 0 for silence\n", AM_TEST_MAX_CHANNELS);
+            return 2;
+        }
+        p.decode = true;
+        argc -= 2; argv += 2;
+    }
+    const Boolean listen = decode || (argc > 1 && strcmp(argv[1], "--listen") == 0);
+    if (listen && !decode) { argc--; argv++; }
     const int seconds = argc > 1 ? atoi(argv[1]) : 5;
     if (seconds < 1 || seconds > kMaxSeconds) { fprintf(stderr, "seconds must be 1..%d\n", kMaxSeconds); return 2; }
 
@@ -141,7 +216,6 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    static Probe p;
     AudioDeviceIOProcID sinkProc = NULL, inputProc = NULL;
     if (AudioDeviceCreateIOProcID(input, InputProc, &p, &inputProc) ||
         (!listen && AudioDeviceCreateIOProcID(sink, SinkProc, &p, &sinkProc))) {
@@ -171,6 +245,15 @@ int main(int argc, char** argv)
     const double elapsed = (double)(p.lastInputHost - p.firstInputHost) * tb.numer / tb.denom / 1e9;
     const double rate = elapsed > 0 ? (double)p.recorded / elapsed : 0.0;
 
+    if (decode) {
+        printf("recorded %llu frames (%.1f frames/s)\n", (unsigned long long)p.recorded, rate);
+        const Boolean left = ReportSide("left ", &p.side[0], expected[0]);
+        const Boolean right = ReportSide("right", &p.side[1], expected[1]);
+        const Boolean ok = left && right && p.misaligned == 0;
+        if (p.misaligned) { printf("%llu frames with left and right from different source frames\n", (unsigned long long)p.misaligned); }
+        printf("%s\n", ok ? "PASS" : "FAIL");
+        return ok ? 0 : 1;
+    }
     if (listen) {
         const Boolean ok = p.recorded > 0 && p.nonZero == 0;
         printf("recorded %llu frames (%.1f frames/s), %llu non-zero samples\n%s\n",

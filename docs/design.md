@@ -1,6 +1,6 @@
 # Design: architecture of the first version
 
-Draft, **November 2026**. Builds on the [research](research.md) and records decisions and open questions. No code has been written yet; estimates are not measured.
+Living document, last updated **December 2026**. Builds on the [research](research.md) and records decisions and open questions. The driver (stage 1) and the single-device engine (stage 2) exist; what was built and measured is in the [roadmap](roadmap.md). Sections about later stages are still plans.
 
 ## 1. Goals
 
@@ -48,7 +48,7 @@ The README states this under Known limitations: panning and separate buses are n
 | **A logic-free driver.** An AudioServerPlugIn in C, no DSP, no dependencies, no Swift/ObjC. It only holds the ring and answers HAL property queries. All processing lives in the app | A fault in `coreaudiod` kills audio system-wide; an app crash is safe |
 | **A pair of devices: hidden output + visible input** sharing one ring inside the driver. The app writes to the hidden output through a regular AUHAL unit; Zoom reads the visible input | No IPC, shared memory or Mach services between the app and `coreaudiod`. The hidden output cannot be picked as speakers, so no feedback loop |
 | **A shared timeline** for both devices derived from `mach_absolute_time()`; ring position = sample time modulo ring length | Writer and reader line up without a handshake |
-| **Silence on a stale writer**: if the app writes nothing for 200 ms, the input returns zeros | Old audio does not loop after the app crashes |
+| **Silence on a stale writer**: once the app stops writing, the input returns zeros | Old audio does not loop after the app crashes. We get there differently, see the next table |
 | **One ring and one PI controller per device**; the error is ring fill vs. target. The correction factor multiplies the nominal rate ratio and drives a fractional resampler | Correct clock-drift handling without an Aggregate Device |
 | Controller tuned for **damping ≈ 0.9**, with anti-windup and clamps on the integrator, ratio and slew rate | Per their measurements, a one-period step settles in < 90 s without overshooting into an underrun |
 | **Priming:** a strip is only read once its ring holds a full cushion. An empty ring resets the strip and controller and primes again | Otherwise underruns never stop |
@@ -103,7 +103,7 @@ flowchart LR
 Components:
 
 - **Driver** — C, AudioServerPlugIn, no logic (as in OpenConnct). Publishes the "hidden output + visible input" pair. Stereo in v1, multichannel later.
-- **Engine** — C++ real-time part plus a thin Swift control layer. Per-device capture, rings, resamplers, strips, buses, meters. Real-time rules as in the [research, §7](research.md#7-architecture-of-a-custom-application).
+- **Engine** — C++ real-time part plus a thin Swift control layer. Per-device capture, rings, resamplers, strips, buses, meters. Real-time rules as in the [research, §7](research.md#7-architecture-of-a-custom-application). The core that moves and mixes samples contains no Core Audio calls, so it is tested without hardware; a thin layer connects it to the HAL. Until the app exists the engine runs as a command-line tool, `mixer`.
 - **UI** — SwiftUI. Devices, strips with channel selection, Send/Monitor, meters. A modern interface of our own.
 - **Driver installer** — inside the app (see §5).
 
@@ -188,6 +188,23 @@ What the installer does (the OpenConnct and Splitwave scheme, both via `osascrip
 
 The alternative is an `SMAppService` daemon: also supported, but it adds a Login Items approval and a permanent root process. OpenConnct deliberately avoided it; we start with the one-shot script too.
 
+### Updates
+
+Updating must never mean removing or reinstalling anything by hand. There are two things to update, and they are deliberately separate.
+
+**The driver.** It has its own version number, independent of the app's. The loaded driver reports it (`kAudioObjectPropertyFirmwareVersion` on both devices), so the app compares what is actually running with the driver it ships:
+
+- Same version — nothing to do. This is the usual case: most app updates do not touch the driver, so they need no password.
+- Different version — the app shows "Update audio device". One click and one administrator password run the same installer as the first install: verify the signature, copy next to the old bundle, swap atomically, restart `coreaudiod`. The old bundle is replaced in place; the device UIDs stay the same, so Zoom and other apps keep their selection.
+
+Restarting `coreaudiod` interrupts all audio on the Mac for about a second, which would be rude in the middle of a call. So the app never does it on its own: the user chooses "Now" or "Later", and the app keeps working with the older driver in the meantime. That is possible because the driver's contract is tiny — two devices, one ring — and it is a rule that a new app must keep working with any released driver unless a release note says otherwise.
+
+Removing the driver is one menu item ("Remove audio device") using the same mechanism.
+
+**The app.** Replacing the `.app` bundle is all an app update is; settings live in the user's Library and are untouched. How new versions reach the user is decided in stage 5; the candidates are in §9.
+
+For development the same holds already: `make install-driver` replaces an installed driver in place.
+
 **Dynamic devices without a password.** Splitwave keeps the list of virtual devices in a root-owned configuration file that the driver reads: adding a device needs neither a password nor a `coreaudiod` restart. Not needed for v1 with one fixed stereo input, but worth planning for a multichannel DAW output.
 
 **Signing.** Apple does not publish explicit signing requirements for HAL plug-ins, and reports differ (OpenConnct states that a plug-in without Developer ID is silently not loaded). Verified in stage 1.1 on macOS 15.8.3 (Apple Silicon): a locally built, **ad-hoc signed** driver with the hardened runtime, installed into `/Library/Audio/Plug-Ins/HAL`, **is loaded** by `coreaudiod` in its own helper process ("Core Audio Driver (AudioMixer.driver)"), even though Gatekeeper (`spctl`) rejects the bundle. The device appears system-wide and runs I/O at 48 kHz. So development needs no paid Apple account.
@@ -212,7 +229,8 @@ Session     rate, master clock, strips, preset
 ```
 
 - Channels are numbered from 1 in the UI and from 0 in the model. HX preset: 1–2 stereo "HX Path A"; other pairs available but off.
-- A mono strip without panning goes exactly to the centre with level compensation (pan law to be chosen and fixed: −3 dB or −4.5 dB).
+- A mono strip is placed with a constant-power pan: at the centre it is 3 dB down in both sides (so its loudness does not change as it moves), and at either end it is at full level in one side and absent from the other.
+- A stereo strip has balance instead of pan: at the centre both sides pass at full level, untouched; off centre the opposite side is turned down. Its two sides are never blended.
 - Everything is stored by device UID, not by `AudioObjectID` or name.
 
 ## 7. Roadmap
@@ -221,21 +239,25 @@ Session     rate, master clock, strips, preset
 |---|---|---|
 | **0. Skeleton** | Repository layout, build system, CI, license | A universal binary builds |
 | **1. Loopback driver** | "Hidden output + visible input", 2 channels, 48 kHz; fake-host tests; "tone → input" probe | Bit-exact samples through the loop; the input is visible in Zoom |
-| **2. Engine, one domain** | HX → strips → Send into the driver; master clock = virtual device | L-only/R-only test; all 8 HX channels in turn |
+| **2. Engine, one domain** | One input device → strips → Send into the driver; master clock = virtual device; no resampler yet | L-only/R-only test; all 8 channels in turn |
 | **3. Several domains** | + a microphone on a different clock; rings, PI controller, sinc resampler; a 44.1 kHz microphone | 2 hours with no growing latency or drop/repeat; resampler frequency response/THD |
 | **4. Monitoring** | Monitor bus to a separate device | Loop latency measured |
 | **5. MVP** | UI, presets, driver installer, device reconnects, multi-rate driver | Checklist from the [research, §10](research.md#10-proposed-mvp-and-acceptance-criteria) |
 | **6. Beyond** | Device master clock (option B), multichannel virtual output for DAWs | Based on measurements |
 
-Stages 0–1 are detailed in the [roadmap](roadmap.md).
+Stages 0–2 are detailed in the [roadmap](roadmap.md), with what was built and measured.
 
 ## 8. Decisions
 
 - **All code is our own.** From OpenConnct and other projects we take only ideas and techniques (§2), described in our own words and implemented from Apple's public documentation. Their source code, texts and interfaces are not copied — even where the license would allow it.
 - **License: MIT.** Anyone may use, modify and redistribute the code, including in closed products, as long as the copyright notice is kept. No third-party GPL code (e.g. BlackHole) is included, so nothing conflicts with MIT.
+- **Languages.** Driver in C, engine in C++, app and its control layer in Swift/SwiftUI. Code on an audio thread may not allocate or wait for a lock; C and C++ make that easy to guarantee, Swift's runtime does not.
+- **Pan law: −3 dB constant power** for mono strips; balance for stereo strips (§6).
+- **Updates never need manual steps** (§5): the driver is versioned separately and replaced in place with one password, at a moment the user chooses.
 
 ## 9. Open questions
 
 - **Apple Developer Program ($99/year)** — needed for Developer ID signing and notarization of releases. Not needed for development: an ad-hoc signed driver loads locally (see §5).
-- **Name** of the app and the virtual device.
-- **Pan law** and how a mono microphone sits in the stereo mix.
+- **Name** of the app and the virtual device. The device UIDs cannot change after the first public release.
+- **How app updates reach users** (stage 5). Sparkle is the usual answer for apps outside the Mac App Store: checks a feed, verifies a signature, replaces the app. It would be the project's first third-party dependency (MIT-licensed, used as a library, not copied). Alternatives: a Homebrew cask, or only a "new version available" link to the release page.
+- **How to build the app** (Xcode project, XcodeGen or SwiftPM) — when the SwiftUI app starts in stage 5. The engine and tools build with Make.
