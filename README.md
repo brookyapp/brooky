@@ -49,7 +49,7 @@ Releasing, for the maintainer:
 ```bash
 make update-key    # once: the key that signs updates goes into the login keychain, its public half into App/Brooky.xcconfig
 make release       # build/release: Brooky-VERSION.zip (the update), the dmg (a first install) and appcast.xml
-make publish       # a GitHub release vVERSION with those three files
+make publish       # a GitHub release vVERSION with those three files and docs/releases/VERSION.md as its text
 ```
 
 Raise `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `App/Brooky.xcconfig` before each release. The app looks for `appcast.xml` in the latest release.

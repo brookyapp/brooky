@@ -294,10 +294,12 @@ release: $(DMG)
 	cp $(DMG) $(RELEASE)/
 	ls -l $(RELEASE)
 
+# The release's text is docs/releases/VERSION.md.
 publish:
 	@test -f $(RELEASE)/appcast.xml || { echo "Run make release first." >&2; exit 1; }
-	gh release create v$(APP_VERSION) --repo $(GITHUB_REPO) --title "$(APP_NAME) $(APP_VERSION)" \
-	    --notes "$(APP_NAME) $(APP_VERSION)" $(RELEASE)/*.zip $(RELEASE)/*.dmg $(RELEASE)/appcast.xml
+	@test -f docs/releases/$(APP_VERSION).md || { echo "Write docs/releases/$(APP_VERSION).md first." >&2; exit 1; }
+	gh release create v$(APP_VERSION) --repo $(GITHUB_REPO) --target main --title "$(APP_NAME) $(APP_VERSION)" \
+	    --notes-file docs/releases/$(APP_VERSION).md $(RELEASE)/*.zip $(RELEASE)/*.dmg $(RELEASE)/appcast.xml
 
 # The same app from App/Brooky.xcodeproj, Debug, with the SwiftUI previews
 # compiled in: checks that the Xcode project still builds.
