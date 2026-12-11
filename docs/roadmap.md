@@ -544,13 +544,15 @@ Three directions were drawn first as mockups (a dark studio console, a light "on
 | Taps, tried in a separate small program (no sound read, so no permission asked) | A tap of no processes, of one, and a whole-Mac tap are made; a tap-only private aggregate has 2 input channels at 48 kHz; it is found by UID about a second after it is made; replacing the tap in the aggregate's tap list works. Changing a tap's processes in place is refused (`'!hog'`), hence the replacement |
 | The process list on this Mac | 34 processes; Claude's and Spokenly's helpers attributed to their apps; Safari's WebKit media process to Safari |
 | "Running somewhere" on Brooky Out, with a small program recording from it for 3 s in another process | 0 before, 1 while it records, 0 after |
+| **Safari's sound in the real app**, YouTube playing, headphone mix off so nothing was heard | System Audio Recording allowed; Start: "Mixing · 48 kHz · buffer 256 · no dropouts", the Safari strip near −15 dB and the Call meters moving, 14 ms into the call |
+| Starting by itself in the real app | "Ready · starts when an app listens"; a program recording from Brooky Out for 15 s: mixing started on its own; 5 s after it stopped, back to Ready |
 | The picker, snapshot in light and dark | Devices with icons and details, Whole Mac, running apps only; a first version listed background helpers (Claude Helper, Control Center), now left out unless playing |
 
 ### Not checked
 
-- **Sound actually captured**: starting a tap asks for System Audio Recording, which only the user can allow. Not yet heard: an app in the mix, a browser starting its helper while mixing, the whole Mac with a call app left out.
+- A browser starting its helper while mixing, and the whole Mac with a call app left out.
 - Drift and latency of a tap over a long run.
-- Mixing starting and stopping by itself with a real call app.
+- Mixing starting and stopping by itself with a real call app (it was tried with a small program recording from Brooky Out).
 
 ### Limits
 
