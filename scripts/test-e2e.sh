@@ -12,8 +12,12 @@
 #                    resampler. `probe --tone L,R` checks the pitch on each
 #                    side and that nothing but the tone is there.
 #
+# The Monitor bus is tested without making a sound: it is pointed at the
+# hidden sink, so what it plays arrives at "Audio Mixer Out" as well. The
+# last cases time the loop from the sink back in through "Audio Mixer Out".
+#
 # Needs the driver installed and microphone access for the app this is started
-# from. Takes about two minutes.
+# from. Takes about three minutes.
 set -uo pipefail
 
 MIXER="${1:?usage: $0 path/to/mixer path/to/probe}"
@@ -104,6 +108,51 @@ stop_mixer
 start_mixer --test-tone 44100 --strip "mono:1:pan=-1" --test-tone 96000 --strip "mono:2:pan=1"
 expect "two tone sources, 44.1 kHz left and 96 kHz right" --tone "997,1499" 3
 stop_mixer
+
+# The Monitor bus, played into the hidden sink. A strip that is kept out of
+# what apps record still reaches the monitor, resampled to its clock.
+SINK=AudioMixerSink_UID
+start_mixer --test-tone 44100 --strip "stereo:1/2:send=off" --monitor "$SINK"
+expect "monitor only: 44.1 kHz tone, send=off" --tone "997,1499" 3
+stop_mixer
+
+# The two buses carry different mixes of the same input: the left tone is
+# sent only, the right one monitored only, 12 dB down.
+start_mixer --test-tone 96000 --strip "mono:1:pan=-1:mon=off" --strip "mono:2:pan=1:send=off:mon=-12" --monitor "$SINK"
+expect "left sent only, right monitored only" --tone "997,1499" 3
+stop_mixer
+
+# Kept out of the monitor and not sent: nothing arrives at all.
+start_mixer --test-tone 48000 --strip "stereo:1/2:send=off:mon=off" --monitor "$SINK"
+expect "send=off and mon=off" --tone "0,0" 2
+stop_mixer
+
+# loop_case LABEL BUFFER   — time the loop sink -> "Audio Mixer Out" -> engine
+# and compare it with what the session itself expects.
+loop_case() {
+    local label="$1" buffer="$2" output expected measured
+    output="$("$MIXER" loop --input AudioMixerOut_UID --monitor "$SINK" --buffer "$buffer" 2>&1)"
+    local status=$?
+    expected="$(sed -n 's/.*about \([0-9.]*\) ms from sound in.*/\1/p' <<<"$output")"
+    measured="$(sed -n 's/^loop: *\([0-9.]*\) ms from the monitor output.*/\1/p' <<<"$output")"
+    if [[ $status -eq 0 && -n "$expected" && -n "$measured" ]] &&
+       awk -v e="$expected" -v m="$measured" 'BEGIN { d = m - e; exit !(d > -0.5 && d < 0.5) }'; then
+        printf 'ok    %-58s %s ms measured, %s ms expected\n' "$label" "$measured" "$expected"
+    else
+        printf 'FAIL  %-58s\n%s\n' "$label" "$output"
+        failures=$((failures + 1))
+    fi
+}
+loop_case "loop through the driver, buffer 256" 256
+loop_case "loop through the driver, buffer 64" 64
+
+# With no way back the measurement must say so, not invent a number.
+if "$MIXER" loop --test-tone 48000 --monitor "$SINK" >/dev/null 2>&1; then
+    printf 'FAIL  %-58s\n' "loop with no way back reported a delay"
+    failures=$((failures + 1))
+else
+    printf 'ok    %-58s\n' "loop with no way back is reported as such"
+fi
 
 if [[ "$failures" -eq 0 ]]; then
     echo "PASS"

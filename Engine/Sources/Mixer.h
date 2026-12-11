@@ -1,8 +1,12 @@
-// Mixer.h — strips and the stereo Send bus.
+// Mixer.h — strips and a stereo bus.
 //
 // A strip takes one channel (mono) or any two channels (stereo) of one source
 // — an input device — and places them in the stereo mix. A stereo strip never
 // blends its two sides: left stays left and right stays right.
+//
+// There are two buses, each mixed by its own Mixer: Send, which goes to the
+// virtual input, and Monitor, which goes to headphones or speakers. A strip
+// feeds each of them at its own level, or not at all.
 
 #pragma once
 
@@ -21,8 +25,20 @@ struct Strip {
     uint32_t    right = 0;      // source channel of a stereo strip's right side
     float       gainDb = 0.0f;
     float       pan = 0.0f;     // -1 left … 0 centre … +1 right; balance for stereo strips
-    bool        mute = false;
+    bool        mute = false;   // silences the strip in both buses
+    // How much of the strip each bus gets, on top of gainDb, and whether it
+    // gets any.
+    float       sendDb = 0.0f;
+    bool        send = true;
+    float       monitorDb = 0.0f;
+    bool        monitor = true;
 };
+
+enum class Bus : uint8_t { Send, Monitor };
+
+// The strip as one bus sees it: that bus's level folded into gainDb, and
+// muted if the strip does not feed the bus. This is what a Mixer is given.
+Strip stripFor(const Strip& strip, Bus bus) noexcept;
 
 // 0 dB is exactly 1; -120 dB and below is exactly 0.
 float dbToLinear(float db) noexcept;
@@ -36,7 +52,8 @@ float dbToLinear(float db) noexcept;
 struct StripGains { float left; float right; };
 StripGains stripGains(const Strip& strip) noexcept;
 
-// Parses "mono:CH[:gain=DB][:pan=P][:mute]" or "stereo:L/R[:gain=DB][:pan=P][:mute]".
+// Parses "mono:CH[:option]..." or "stereo:L/R[:option]...", where an option
+// is gain=DB, pan=P, mute, send=DB, send=off, mon=DB or mon=off.
 // Channels are counted from 1, as users see them. The source is left at 0.
 // Throws std::invalid_argument.
 Strip parseStrip(const std::string& spec);

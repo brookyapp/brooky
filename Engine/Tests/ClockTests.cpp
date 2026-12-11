@@ -411,6 +411,9 @@ struct Sim {
     std::vector<Strip>          strips;
     uint32_t                    renderBlock = 256;
     double                      renderJitter = 0.0;
+    // The master: the virtual device for Send, the headphones for Monitor.
+    double                      masterRate = 48000.0;
+    double                      masterDrift = 0.0;
     double                      masterStallFrom = -1.0, masterStallTo = -1.0;
     uint32_t                    slack = 128;
     double                      recordFrom = 1e18;
@@ -427,6 +430,7 @@ struct Sim {
     void build()
     {
         EngineConfig config;
+        config.sessionRate = masterRate;
         config.slack = slack;
         config.strips = strips;
         for (SimDevice& d : devices) {
@@ -487,7 +491,7 @@ struct Sim {
                 maxError[i] = std::max(maxError[i], static_cast<double>(core->takeErrorPeak(static_cast<uint32_t>(i))));
             }
         }
-        nextRenderIdeal += renderBlock / 48000.0;
+        nextRenderIdeal += renderBlock / (masterRate * (1.0 + masterDrift));
         nextRender = nextRenderIdeal + late(renderJitter);
     }
 
@@ -656,6 +660,43 @@ void testStereoDevice()
               left.worstResidualDb, right.worstResidualDb);
         CHECK(sim.events() == 0, "stereo strip: %llu events", (unsigned long long)sim.events());
     }
+}
+
+// The Monitor bus is paced by the headphones, not by the virtual device: a
+// master at another rate with a drift of its own. What the engine learns is
+// the input device's rate against that master, and the tone arrives at the
+// pitch it was played at.
+void testOtherMaster()
+{
+    Sim sim;
+    sim.masterRate = 44100.0;
+    sim.masterDrift = -50e-6;
+    sim.renderBlock = 235;
+    sim.devices = { device(48000, +30, 256, { 1000 }), device(44100, -50, 235, { 3000 }) };
+    sim.strips = { strip(0, Strip::Kind::Mono, 0, 0, -1.0f), strip(1, Strip::Kind::Mono, 0, 0, 1.0f) };
+    sim.build();
+    sim.run(160);
+    sim.forgetErrors();
+    sim.recordFrom = sim.time;
+    sim.run(210);
+
+    const SourceStats a = sim.core->stats(0), b = sim.core->stats(1);
+    CHECK(sim.events() == 0, "other master: %llu events", (unsigned long long)sim.events());
+    // (1 + 30 ppm) / (1 − 50 ppm) for the first; the second runs exactly with the master.
+    CHECK(std::fabs(a.driftPPM - 80.0) < 1.0 && std::fabs(b.driftPPM) < 1.0, "other master: learned %+.2f and %+.2f ppm",
+          a.driftPPM, b.driftPPM);
+    // The recording was made by a clock that is 50 ppm slow, so a true
+    // 1000 Hz reads 50 ppm high when measured in its frames.
+    const double seen = 1.0 / (1.0 + sim.masterDrift);
+    const Purity left = purity(sim.recorded, 0, 1000 * seen, 44100.0), right = purity(sim.recorded, 1, 3000 * seen, 44100.0);
+    std::printf("other master (44.1k -50 ppm): residual %.1f / %.1f dB, pitch within %.2f / %.2f ppm, learned %+.2f / %+.2f ppm\n",
+                left.worstResidualDb, right.worstResidualDb, left.maxOffsetPPM, right.maxOffsetPPM, a.driftPPM, b.driftPPM);
+    CHECK(left.worstResidualDb < -100 && right.worstResidualDb < -100, "other master: residual %.1f / %.1f dB",
+          left.worstResidualDb, right.worstResidualDb);
+    CHECK(left.maxOffsetPPM < 0.5 && right.maxOffsetPPM < 0.5, "other master: pitch off by %.2f / %.2f ppm", left.maxOffsetPPM,
+          right.maxOffsetPPM);
+    CHECK(sim.maxError[0] < 0.5 && sim.maxError[1] < 0.5, "other master: cushions moved by %.2f / %.2f frames", sim.maxError[0],
+          sim.maxError[1]);
 }
 
 // The latency is what the engine says it is, and it is the same after
@@ -955,6 +996,7 @@ void runClockTests(bool longRuns)
     testController();
     testDevices();
     testTwoDevices();
+    testOtherMaster();
     testStereoDevice();
     testLatency();
     testTrouble();

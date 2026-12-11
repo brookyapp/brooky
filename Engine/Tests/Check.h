@@ -19,3 +19,5 @@ extern int gFailures;
 
 // ClockTests.cpp: resampler, drift controller and devices on their own clocks.
 void runClockTests(bool longRuns);
+// MonitorTests.cpp: the two buses, the input that is the monitor device, the loop.
+void runMonitorTests();

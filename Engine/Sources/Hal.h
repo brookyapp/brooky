@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace am {
@@ -29,6 +30,17 @@ std::optional<DeviceInfo> deviceForUID(const std::string& uid);
 // An input device by exact UID, or else by a case-insensitive part of its
 // name. Throws std::runtime_error if nothing or more than one device matches.
 DeviceInfo findInputDevice(const std::string& query);
+// The same for an output device. An exact UID also finds a hidden device.
+DeviceInfo findOutputDevice(const std::string& query);
+
+// The two output channels the device wants stereo played on, counted from 0.
+// Both are 0 for a device with a single channel.
+std::pair<uint32_t, uint32_t> stereoChannels(const DeviceInfo& device);
+
+// Frames of delay the device reports for one direction: its own latency, its
+// safety offset and its first stream's latency. Devices are not always
+// truthful here; it is an estimate, not a measurement.
+uint32_t reportedLatency(AudioObjectID device, AudioObjectPropertyScope scope);
 
 // Empty if the device does not report one.
 std::string firmwareVersion(AudioObjectID device);

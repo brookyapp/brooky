@@ -1,8 +1,17 @@
-// Session.h — input devices mixed into the virtual input, on the real HAL.
+// Session.h — input devices mixed into the virtual input, and into a monitor
+// output, on the real HAL.
 //
-// Wires an EngineCore between IO callbacks: one per input device, feeding the
-// capture side, and the hidden sink's, which is the master clock and pulls
-// the mix.
+// Wires EngineCores between IO callbacks. The Send bus has one core: every
+// input device's callback feeds it, and the hidden sink's callback, which is
+// its master clock, pulls the mix. With monitoring there is a second core
+// for the Monitor bus: the same input callbacks feed it too, and the monitor
+// device's callback is its master clock.
+//
+// If the monitor device is also one of the inputs — an interface with a
+// guitar plugged in and headphones on its own output — one callback both
+// delivers what was recorded and takes what is to be played. That input
+// reaches the headphones with no delay added by the engine: only the two IO
+// buffers that the HAL puts between recording and playing in any program.
 
 #pragma once
 
@@ -13,13 +22,15 @@
 
 #include "EngineCore.h"
 #include "Hal.h"
+#include "LoopProbe.h"
+#include "StereoOut.h"
 
 namespace am {
 
 struct InputConfig {
     enum class Kind {
         Device,     // a real input device
-        TestCoded,  // synthetic, on the master clock: the coded signal (Shared/TestSignal.h)
+        TestCoded,  // synthetic, on the Send bus's clock: the coded signal (Shared/TestSignal.h)
         TestTone,   // synthetic, at its own nominal rate and so resampled: two tones
     };
 
@@ -35,10 +46,18 @@ struct InputConfig {
 
 struct SessionConfig {
     std::vector<InputConfig>    inputs;
-    // IO buffer asked of the sink, in frames. Each input device is asked for
+    // IO buffer asked of the sink, in frames. Every other device is asked for
     // a buffer of the same duration at its own rate.
     uint32_t                    bufferFrames = 256;
     uint32_t                    slack = 128;
+    // Where the Monitor bus plays: UID or part of the name of an output
+    // device. Empty: no monitoring.
+    std::string                 monitor;
+    float                       monitorGainDb = 0.0f;
+    // Instead of mixing, time the way from the monitor output back in through
+    // the inputs (see LoopProbe.h). Needs `monitor`. Nothing is sent to the
+    // virtual input meanwhile.
+    bool                        measureLoop = false;
 };
 
 class Session {
@@ -54,6 +73,7 @@ public:
     void start();
     void stop() noexcept;
 
+    // The Send bus.
     EngineCore& core() noexcept { return *core_; }
     const DeviceInfo& sink() const noexcept { return sink_; }
     uint32_t sinkBufferFrames() const noexcept { return sinkBuffer_; }
@@ -68,25 +88,56 @@ public:
     // Every strip, with `source` set to its input's index.
     const std::vector<Strip>& strips() const noexcept { return strips_; }
 
+    // The Monitor bus. Everything below needs monitoring() to be true.
+    bool monitoring() const noexcept { return monitorCore_ != nullptr; }
+    EngineCore& monitorCore() noexcept { return *monitorCore_; }
+    const DeviceInfo& monitor() const noexcept { return monitor_; }
+    uint32_t monitorBufferFrames() const noexcept { return monitorBuffer_; }
+    // The device channels the mix is played on, counted from 0.
+    uint32_t monitorLeft() const noexcept { return monitorLeft_; }
+    uint32_t monitorRight() const noexcept { return monitorRight_; }
+    // True for the input that is the monitor device itself.
+    bool playsMonitor(uint32_t index) const noexcept;
+    // The part of the way from this input to the monitor output that is
+    // spent in the computer, in milliseconds. The HAL hands over a recorded
+    // block when it is complete, and wants a block to play one buffer ahead
+    // of time. For the input that is the monitor device that is all: two
+    // buffers. For any other input it is the engine's cushion for that
+    // device plus the monitor device's one buffer.
+    double monitorPathMs(uint32_t index) const noexcept;
+    // The whole loop for this input, from a sound entering the input device
+    // to its leaving the monitor device: the above plus what the two devices
+    // report for their own part. An estimate; `measureLoop` measures.
+    double monitorLoopMs(uint32_t index) const noexcept;
+    // With measureLoop; null otherwise.
+    const LoopProbe* loopProbe() const noexcept { return probe_.get(); }
+
     // Empty while all is well. Otherwise what stopped being true since the
     // start — a device was unplugged or changed its sample rate — in words
     // meant for the user. The session has to be rebuilt then.
     std::string problem() const;
 
-    // How fast the input device runs relative to the master clock, in parts
-    // per million, as the HAL itself currently measures it. An independent
-    // check on what the engine's drift controller learns. 0 until both
-    // callbacks have run, and for synthetic sources.
-    double halDriftPPM(uint32_t index) const noexcept;
+    // How fast the input device runs relative to the bus's master clock, in
+    // parts per million, as the HAL itself currently measures it. An
+    // independent check on what the engine's drift controller learns. 0 until
+    // both callbacks have run.
+    double halDriftPPM(uint32_t index, Bus bus = Bus::Send) const noexcept;
 
 private:
     struct Input;
+    static constexpr uint32_t kMaxOutputBuffers = 64;
 
     static OSStatus captureProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, const AudioTimeStamp*,
                                 AudioBufferList*, const AudioTimeStamp*, void*);
     static OSStatus sinkProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, const AudioTimeStamp*,
                              AudioBufferList*, const AudioTimeStamp*, void*);
+    static OSStatus monitorProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, const AudioTimeStamp*,
+                                AudioBufferList*, const AudioTimeStamp*, void*);
+    void setUpMonitor(const SessionConfig& config);
+    void capture(const Input& input, const float* interleaved, uint32_t frames, uint64_t nowNanos) noexcept;
     void generate(Input& input, uint32_t sinkFrames, uint64_t nowNanos) noexcept;
+    void renderMonitor(const ChannelBuffer* buffers, uint32_t count, uint32_t offset, uint32_t frames,
+                       uint64_t nowNanos) noexcept;
     void teardown() noexcept;
 
     DeviceInfo                          sink_;
@@ -98,6 +149,18 @@ private:
     AudioDeviceIOProcID                 sinkProcID_ = nullptr;
     bool                                running_ = false;
     std::atomic<double>                 sinkRateScalar_{0.0};
+
+    DeviceInfo                          monitor_;
+    uint32_t                            monitorBuffer_ = 0;
+    uint32_t                            monitorLeft_ = 0, monitorRight_ = 1;
+    float                               monitorGain_ = 1.0f;
+    std::unique_ptr<EngineCore>         monitorCore_;
+    std::unique_ptr<LoopProbe>          probe_;
+    Input*                              monitorInput_ = nullptr;    // the input that is the monitor device, if any
+    AudioDeviceIOProcID                 monitorProcID_ = nullptr;   // only when no input is
+    bool                                monitorStarted_ = false;
+    std::unique_ptr<float[]>            monitorScratch_;            // the monitor device's IO thread only
+    std::atomic<double>                 monitorRateScalar_{0.0};
 };
 
 }   // namespace am

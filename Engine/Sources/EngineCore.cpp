@@ -28,6 +28,7 @@ struct EngineCore::Source {
     const double    rate;               // nominal, frames per second
     const double    ratio;              // nominal device frames per session frame
     const bool      direct;             // on the master clock: no resampler
+    const bool      inStep;             // direct, and delivered block for block: no cushion
     const uint32_t  slack;              // in device frames
     FrameFifo       fifo;
     std::unique_ptr<Resampler> resampler;       // null when direct
@@ -64,10 +65,12 @@ struct EngineCore::Source {
     }
     uint32_t target(uint32_t renderFrames) const noexcept
     {
+        if (inStep) { return renderFrames; }
         return need(renderFrames) + captureBlock.load(kRelaxed) + slack;
     }
     uint32_t high(uint32_t renderFrames) const noexcept
     {
+        if (inStep) { return renderFrames; }
         return target(renderFrames) + std::max(need(renderFrames), captureBlock.load(kRelaxed)) + slack;
     }
     uint32_t delay() const noexcept { return resampler ? resampler->taps() / 2 : 0; }
@@ -94,6 +97,9 @@ double checkedRatio(const SourceConfig& config, double sessionRate)
     if (config.onMasterClock && ratio != 1.0) {
         throw std::invalid_argument("a master-clock source has to run at the session rate");
     }
+    if (config.inStep && !config.onMasterClock) {
+        throw std::invalid_argument("only a master-clock source can be in step");
+    }
     if (!(ratio >= 0.125 && ratio <= 8.0)) {
         throw std::invalid_argument("an input's rate has to be within 1/8 to 8 times the session rate");
     }
@@ -114,6 +120,7 @@ EngineCore::Source::Source(const SourceConfig& config, double sessionRate, uint3
       rate(config.sampleRate),
       ratio(checkedRatio(config, sessionRate)),
       direct(config.onMasterClock),
+      inStep(config.inStep),
       slack(static_cast<uint32_t>(std::ceil(checkedSlack(slackFrames) * ratio))),
       fifo(config.channels, fifoFrames(ratio, slack)),
       resampler(direct ? nullptr : new Resampler(config.channels, ratio, kMaxBlock)),
@@ -151,8 +158,8 @@ EngineCore::EngineCore(const EngineConfig& config)
         sources_.push_back(std::make_unique<Source>(source, config.sessionRate, config.slack));
     }
     inputs_.assign(sources_.size(), nullptr);
-    sendPeaks_[0].store(0.0f, kRelaxed);
-    sendPeaks_[1].store(0.0f, kRelaxed);
+    mixPeaks_[0].store(0.0f, kRelaxed);
+    mixPeaks_[1].store(0.0f, kRelaxed);
 }
 
 EngineCore::~EngineCore() = default;
@@ -181,6 +188,7 @@ double EngineCore::targetLatencyMs(uint32_t source, uint32_t renderFrames) const
 {
     if (source >= sources_.size()) { return 0.0; }
     const Source& s = *sources_[source];
+    if (s.inStep) { return 0.0; }
     return (s.target(renderFrames) + s.delay()) / s.rate * 1000.0;
 }
 
@@ -238,8 +246,8 @@ void EngineCore::renderBlock(float* stereoOut, uint32_t frames, uint64_t nowNano
         peaks[0] = std::max(peaks[0], std::fabs(stereoOut[2 * i]));
         peaks[1] = std::max(peaks[1], std::fabs(stereoOut[2 * i + 1]));
     }
-    raisePeak(sendPeaks_[0], peaks[0]);
-    raisePeak(sendPeaks_[1], peaks[1]);
+    raisePeak(mixPeaks_[0], peaks[0]);
+    raisePeak(mixPeaks_[1], peaks[1]);
 }
 
 const float* EngineCore::pull(Source& s, uint32_t frames, uint64_t nowNanos) noexcept
@@ -375,9 +383,9 @@ float EngineCore::takeInputPeak(uint32_t source, uint32_t channel) noexcept
     return sources_[source]->peaks[channel].exchange(0.0f, kRelaxed);
 }
 
-float EngineCore::takeSendPeak(uint32_t side) noexcept
+float EngineCore::takeMixPeak(uint32_t side) noexcept
 {
-    return side < 2 ? sendPeaks_[side].exchange(0.0f, kRelaxed) : 0.0f;
+    return side < 2 ? mixPeaks_[side].exchange(0.0f, kRelaxed) : 0.0f;
 }
 
 float EngineCore::takeErrorPeak(uint32_t source) noexcept

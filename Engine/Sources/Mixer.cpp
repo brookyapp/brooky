@@ -25,6 +25,18 @@ StripGains stripGains(const Strip& strip) noexcept
     return { gain * std::min(1.0f, 1.0f - pan), gain * std::min(1.0f, 1.0f + pan) };
 }
 
+Strip stripFor(const Strip& strip, Bus bus) noexcept
+{
+    Strip seen = strip;
+    const bool fed = bus == Bus::Send ? strip.send : strip.monitor;
+    const float level = bus == Bus::Send ? strip.sendDb : strip.monitorDb;
+    // Adding 0 dB leaves the gain exactly as it was, so a strip at unity
+    // still passes its channels through bit for bit.
+    if (level != 0.0f) { seen.gainDb += level; }
+    seen.mute = strip.mute || !fed;
+    return seen;
+}
+
 namespace {
 
 uint32_t parseChannel(const std::string& text, const std::string& spec)
@@ -84,6 +96,14 @@ Strip parseStrip(const std::string& spec)
         const std::string& option = parts[i];
         if (option == "mute") {
             strip.mute = true;
+        } else if (option == "send=off") {
+            strip.send = false;
+        } else if (option == "mon=off") {
+            strip.monitor = false;
+        } else if (option.rfind("send=", 0) == 0) {
+            strip.sendDb = parseNumber(option.substr(5), spec);
+        } else if (option.rfind("mon=", 0) == 0) {
+            strip.monitorDb = parseNumber(option.substr(4), spec);
         } else if (option.rfind("gain=", 0) == 0) {
             strip.gainDb = parseNumber(option.substr(5), spec);
         } else if (option.rfind("pan=", 0) == 0) {

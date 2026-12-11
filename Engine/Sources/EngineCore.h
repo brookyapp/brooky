@@ -1,8 +1,13 @@
-// EngineCore.h — capture → FIFO → resampler → strips → Send, without any Core Audio.
+// EngineCore.h — capture → FIFO → resampler → strips → one stereo bus, without
+// any Core Audio.
 //
 // Every source (input device) has its own capture thread that hands over what
-// the device recorded. The master thread — the IO thread of the virtual device
-// — asks for the next block of the mix; its clock sets the pace.
+// the device recorded. The master thread — the IO thread of the device the bus
+// plays to — asks for the next block of the mix; its clock sets the pace.
+//
+// One core serves one bus. A session runs one for Send, paced by the virtual
+// device, and, when monitoring, a second one for Monitor, paced by the
+// headphones or speakers. Each input device hands its audio to both.
 //
 // A device runs on its own clock and possibly at its own rate. Its audio waits
 // in a FIFO, and a resampler reads it at a ratio that a drift controller keeps
@@ -11,8 +16,10 @@
 // repeated. Each device has its own FIFO, controller and resampler, so one
 // device misbehaving does not disturb the others.
 //
-// A source can instead be marked as produced on the master clock itself (the
-// synthetic test source is). It is then passed through untouched, bit for bit.
+// A source can instead be marked as produced on the master clock itself. It
+// is then passed through untouched, bit for bit. The synthetic test source is
+// one; so is an interface whose own outputs the bus plays to, and that one is
+// even delivered block for block ("in step"), so it is not delayed at all.
 
 #pragma once
 
@@ -34,6 +41,12 @@ struct SourceConfig {
     // True only for a source whose capture() is called from the master thread,
     // in step with render(), at the session rate. Never resampled.
     bool        onMasterClock = false;
+    // With onMasterClock: capture() is called right before every render()
+    // with exactly the frames that render() will ask for. Such a source needs
+    // no cushion and adds no delay at all. This is a device that is both an
+    // input and the output the bus plays to: one callback hands over what was
+    // recorded and takes what is to be played.
+    bool        inStep = false;
     uint32_t    captureBlock = 512;         // frames per capture callback, at the device's rate
 };
 
@@ -86,7 +99,7 @@ public:
     // Highest absolute sample since the previous call; 0-based channel.
     float takeInputPeak(uint32_t source, uint32_t channel) noexcept;
     // Same for the mix: 0 = left, 1 = right.
-    float takeSendPeak(uint32_t side) noexcept;
+    float takeMixPeak(uint32_t side) noexcept;
     // Largest distance from the intended cushion since the previous call, in
     // device frames. Stays near zero while the controller is in control.
     float takeErrorPeak(uint32_t source) noexcept;
@@ -120,7 +133,7 @@ private:
     Mixer                                   mixer_;
     std::vector<std::unique_ptr<Source>>    sources_;
     std::vector<const float*>               inputs_;        // master thread only
-    std::atomic<float>                      sendPeaks_[2];
+    std::atomic<float>                      mixPeaks_[2];
 };
 
 }   // namespace am

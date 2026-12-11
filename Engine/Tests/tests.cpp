@@ -479,7 +479,7 @@ static void testEnginePriming()
           (unsigned long long)rig.jumps, (unsigned long long)rig.torn);
     CHECK(s.underruns == 0 && s.trims == 0 && s.droppedFrames == 0, "steady state counted events");
     CHECK(s.mixedFrames == rig.good && s.silentFrames == rig.silent, "frame counters disagree with the output");
-    CHECK(rig.core.takeInputPeak(0, Rig::kLeft) >= 0.25f && rig.core.takeSendPeak(0) >= 0.25f, "peak meters read nothing");
+    CHECK(rig.core.takeInputPeak(0, Rig::kLeft) >= 0.25f && rig.core.takeMixPeak(0) >= 0.25f, "peak meters read nothing");
     CHECK(rig.core.takeInputPeak(0, Rig::kLeft) == 0.0f, "reading a peak must reset it");
 }
 
@@ -643,6 +643,7 @@ int main(int argc, char** argv)
     testEngineClocks();
     testEngineThreads();
     runClockTests(longRuns);
+    runMonitorTests();
     std::printf("%d checks, %d failed\n", gChecks, gFailures);
     return gFailures == 0 ? 0 : 1;
 }

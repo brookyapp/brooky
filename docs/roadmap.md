@@ -1,8 +1,8 @@
-# Roadmap: stages 0–3 — skeleton, loopback driver, engine, several devices
+# Roadmap: stages 0–4 — skeleton, loopback driver, engine, several devices, monitoring
 
-Last updated **December 2026**. Details stages 0–3 from the [design, §7](design.md#7-roadmap) and records what was built and measured. Estimates are guidelines, not commitments.
+Last updated **December 2026**. Details stages 0–4 from the [design, §7](design.md#7-roadmap) and records what was built and measured. Estimates are guidelines, not commitments.
 
-**Where things stand:** stages 0–3 are done, except for the checks that need hardware or a person (listed at the end of each stage). Our virtual input exists in the system, and a command-line engine captures several input devices at once — each on its own clock and at its own sample rate — mixes any of their channels into stereo and feeds the virtual input. Next is stage 4: monitoring.
+**Where things stand:** stages 0–4 are done, except for the checks that need hardware or a person (listed at the end of each stage). Our virtual input exists in the system, and a command-line engine captures several input devices at once — each on its own clock and at its own sample rate — mixes any of their channels into stereo, feeds the virtual input and plays a separate monitor mix on headphones or speakers. Next is stage 5: the app.
 
 ## Development requirements
 
@@ -22,9 +22,9 @@ Driver/                 C11 AudioServerPlugIn → AudioMixer.driver
 Shared/
   Identity.h            names, UIDs, bundle IDs, driver version — in one place
   TestSignal.h          test signal whose samples say which channel and frame they are
-Engine/                 C++ engine (stages 2–3)
-  Sources/              FrameFifo, Mixer, Resampler, DriftController, EngineCore — no Core Audio;
-                        Hal, Session — the HAL side
+Engine/                 C++ engine (stages 2–4)
+  Sources/              FrameFifo, Mixer, Resampler, DriftController, EngineCore, StereoOut,
+                        LoopProbe — no Core Audio; Hal, Session — the HAL side
   Tests/                engine tests, no hardware needed
 Tools/
   hal-harness/          loads the driver with a fake host, no sudo
@@ -33,7 +33,7 @@ Tools/
 App/                    (stage 5) SwiftUI app
 scripts/
   install-driver-dev.sh, uninstall-driver-dev.sh
-  test-e2e.sh           routing and resampling test through the installed driver
+  test-e2e.sh           routing, resampling and monitoring test through the installed driver
 Makefile
 .github/workflows/ci.yml
 ```
@@ -286,7 +286,7 @@ What comes out is measured, not just counted: a sine is fitted to stretches of t
 - **Learning takes about a minute.** Until the drift is known the cushion is off by a few frames (measured: under half a millisecond for 100 ppm). Nothing is dropped meanwhile.
 - **A device that changes its sample rate while running, or is unplugged, stops the session** with a message saying so. Carrying on with the remaining devices and picking the device up again when it returns belongs to stage 5.
 - **Devices that share a clock** are still followed separately. Correct, but one resampler more than strictly needed.
-- **The measured quantity jitters with the callbacks.** With real devices the distance from the cushion moves by a few frames from block to block; the smoothing keeps that out of the ratio (see the 300 µs row above). A quieter measurement — from the HAL's own timestamps rather than the time of the callback — is possible if this ever matters.
+- **The measured quantity jittered with the callbacks.** In stage 3 the time of a block was read from a clock inside the callback, so with real devices the distance from the cushion moved by a few frames from block to block; the smoothing kept that out of the ratio (see the 300 µs row above). Stage 4 takes the time from the HAL instead, which roughly halved the movement.
 
 ### Still to check
 
@@ -295,6 +295,71 @@ What comes out is measured, not just counted: a sine is fitted to stretches of t
 - By ear in Zoom or QuickTime.
 - A real run of half an hour or more — long enough that stage 2 would have skipped — and then two real hours, to go with the two simulated ones.
 
-## After stage 3
+## Stage 4. Monitoring (December 2026)
 
-Stage 4 from the [design](design.md#7-roadmap): a separate Monitor bus to headphones or speakers. The output device is one more clock to follow, in the other direction: the mix is written to a ring and resampled to the device's rate.
+**Goal:** hear the mix on headphones or speakers, separately from what goes to the call, with as little delay as the system allows — and know how much that is.
+
+The design and the reasons for it are in the [design, §4 "Monitoring as built"](design.md#monitoring-as-built-stage-4). In short: the Monitor bus is a second instance of the engine core, paced by the output device it plays on; every input is followed towards that clock as well; an input that belongs to the monitor device itself goes straight through.
+
+### What was built
+
+- **Per-bus levels on strips** — `send=DB`, `send=off`, `mon=DB`, `mon=off` on top of a strip's own gain, pan and mute. At 0 dB a strip is still passed through bit for bit.
+- **A second `EngineCore` for the Monitor bus**, mastered by the monitor device and running at that device's rate. Each input's callback hands its block to both cores.
+- **In-step sources** in the core: a source on the master's own device, delivered block for block, kept without any cushion.
+- **`Session`** — finds the output device, plays the Monitor mix on the device's preferred stereo pair (any channel layout; a single-channel device gets both sides at half level), from the device's own callback. If the device is also an input, the same callback delivers its recording and takes the mix. The session reports, per input, how long the way to the monitor is: the part in the computer, and with the devices' reported latencies.
+- **Cycle times from the HAL** instead of a clock read inside the callback, for all controllers of both buses.
+- **`LoopProbe` and `mixer loop`** — measure the loop from the monitor output back in through an input by playing six short sweeps and finding them in the monitor mix. The mix itself is not played while measuring, so nothing can feed back.
+- **`mixer run --monitor DEVICE [--monitor-gain DB]`**, with status lines for each input against the monitor's clock next to those for the Send bus.
+
+### Where the HAL puts the buffers
+
+How long the way through the computer is depends on when the HAL hands over a recorded block and when it plays one. Measured with a callback that only looks at the timestamps, 512-frame buffers:
+
+| Device | Safety offset in / out | Recorded block starts before "now" by | Block to play starts after "now" by |
+|---|---|---|---|
+| Audio Mixer Sink | 0 / 0 | — | 512 |
+| Audio Mixer Out | 0 / 0 | 512 | — |
+| MacBook Air microphone | 50 / — | 562 | — |
+| MacBook Air speakers | — / 73 | — | 585 |
+
+So a recorded block is handed over when it is complete (its end is one safety offset in the past), and a block to play is asked for one whole buffer, plus the safety offset, ahead. A program that plays back what it records on one device can therefore not be faster than **two buffers** plus the safety offsets; that is what an in-step input costs, and nothing more. For another device the engine's cushion comes on top, and one buffer of the monitor device.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| Engine tests (`make test-engine`), no hardware | 409 checks pass; also under ThreadSanitizer and AddressSanitizer + UBSan, and as x86-64 under Rosetta |
+| Strip options for the two buses; the same 4-channel input mixed for both | Each bus carries its own mix; a pair at unity is bit-exact in both; `send=off` and `mon=off` remove a strip from one bus only |
+| **In-step source**, 400 blocks of random size from 1 to 4096 frames | Every block comes out in the same call, bit for bit, from the first one; nothing waits, nothing is dropped. A cycle without input is silent and the next is straight through again |
+| Placing the mix: stereo device, six channels with the pair on 4/3, one buffer per channel, one-channel device, short and missing buffers | Right channels, right level, nothing written anywhere else |
+| **A master at another rate with its own drift** (44.1 kHz, −50 ppm; inputs at 48 kHz +30 ppm and 44.1 kHz −50 ppm) | Learned +80.00 and 0.00 ppm — each input's rate against that master. Residual −119.6 / −136.1 dB, pitch within 0.01 ppm, nothing dropped |
+| **Loop probe alone**, an echo after a known delay, at 16, 44.1, 48 and 96 kHz | Delay found within 0.002 ms |
+| The echo inverted, 40 dB down, with noise as loud as itself | Found, within 0.02 ms |
+| Nothing comes back: silence, or noise only | Reported as not heard; no number is invented |
+| **Loop through the engine, same device**, buffers of 64, 256 and 1024 frames, 37 frames of "cable" | 3.438, 11.438 and 43.438 ms: exactly two buffers plus the cable |
+| **Loop through the engine, another device**, three combinations of buffer sizes | Equals the engine's stated cushion plus one buffer plus the cable, within one frame |
+| **Through the real HAL and the installed driver** (`make test-e2e`), 39 cases | All pass. The Monitor bus is pointed at the hidden sink, so nothing is heard: a 44.1 kHz tone with `send=off` arrives at "Audio Mixer Out" at exactly 997 / 1499 Hz with a residual of −118 dB; with one strip `mon=off` and the other `send=off`, each side carries the tone of its own bus; with both off, silence |
+| **Loop measured through the driver** (`mixer loop`, sink → "Audio Mixer Out" → engine) | All six sweeps found, agreeing within 0.01 ms: **19.35 ms** with 256-frame buffers, where the session expects 19.3 (14.0 for the cushion, 5.3 for the one buffer); **7.35 ms** with 64-frame buffers, expected 7.3 |
+| The same with a tone source and no way back | "None of the test sounds came back", exit status 1 |
+| **Monitor bus on real speakers** (MacBook Air speakers as master; MacBook microphone, a virtual device at 44.1 kHz and a tone source; every strip `mon=off`, so the speakers play digital silence), 150 s | No gap, no skip, nothing dropped on either bus. The speakers run 6.4 ppm apart from the system clock: the engine learned −6.3 to −6.6 ppm for the two sources on that clock, the HAL says −6.4. The microphone shares the speakers' clock: 0.0 and 0.0. Once learned, the distance from the cushion read within 1.1 frames every second and never moved beyond 2.5 |
+| Real microphone, cycle times from the HAL instead of a clock read in the callback | The furthest the distance from the cushion gets within a second: 0.7 frames on average and 2.3 at worst over 90 s; in the stage 3 run it was 1.5 and 4.3. In the end-to-end test the monitored tone, whose source and master run on different threads, went from up to 16 ppm off pitch in its first seconds to 0.00 |
+
+### Limits and things left for later
+
+- **Not heard yet.** Everything above is measured, on tones and test sounds, into a virtual device or with a silent mix. Nobody has listened to a monitor mix.
+- **The in-step path has not run on a real device**: no interface with both inputs and outputs was connected. It is covered by the engine tests and by the session's code for the shared callback, which the other paths exercise in part.
+- **A monitor device that also has inputs** gets its input streams opened even when it is not used as an input.
+- **Feedback** is not prevented, only documented: `mon=off` on a microphone near the speakers.
+- **Estimates rely on what devices report.** The built-in microphone reports about 31 ms of its own, the built-in speakers about 23 ms; whether that is true is what `mixer loop` is for.
+- **A monitor device that is unplugged or changes its rate stops the session**, like an input. Stage 5.
+
+### Still to check
+
+- **With an HX Stomp**: `mixer run --input "HX Stomp" --strip stereo:1/2 --monitor "HX Stomp" --buffer 64` — the guitar in its own headphones, by ear and with `mixer loop` and a cable from an output to an input; expected about 2.7 ms plus the device's own latency.
+- `mixer loop --input "MacBook" --monitor "Speakers"` on this machine: plays six chirps aloud, so it was not run unattended. The devices' own figures predict about 73 ms.
+- Headphones on Bluetooth as the monitor: expect a loop of 150 ms or more, all of it the headphones'.
+- By ear: the monitor mix while talking in a call; a microphone with `mon=off`.
+
+## After stage 4
+
+Stage 5 from the [design](design.md#7-roadmap): the app — SwiftUI interface, presets, the driver installer, devices coming and going while running, and a driver that follows the session's rate.

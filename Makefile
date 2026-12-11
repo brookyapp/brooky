@@ -45,7 +45,8 @@ CXXFLAGS := -std=c++20 -Wall -Wextra -Werror -O2 -g \
 DRIVER_SOURCES := $(wildcard Driver/Sources/*.c)
 
 # The engine core has no Core Audio in it; Session.cpp and Hal.cpp do.
-ENGINE_CORE    := Engine/Sources/Mixer.cpp Engine/Sources/Resampler.cpp Engine/Sources/EngineCore.cpp
+ENGINE_CORE    := Engine/Sources/Mixer.cpp Engine/Sources/Resampler.cpp Engine/Sources/EngineCore.cpp \
+                  Engine/Sources/LoopProbe.cpp
 ENGINE_SOURCES := $(wildcard Engine/Sources/*.cpp)
 ENGINE_HEADERS := $(wildcard Engine/Sources/*.h) Shared/TestSignal.h $(IDENTITY)
 ENGINE_TEST_SOURCES := $(wildcard Engine/Tests/*.cpp)

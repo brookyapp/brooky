@@ -112,27 +112,65 @@ std::optional<DeviceInfo> deviceForUID(const std::string& uid)
     return describe(id);
 }
 
-DeviceInfo findInputDevice(const std::string& query)
+namespace {
+
+DeviceInfo findDevice(const std::string& query, bool output)
 {
-    std::vector<DeviceInfo> inputs;
+    const std::string kind = output ? "output" : "input";
+    std::vector<DeviceInfo> candidates;
     for (DeviceInfo& device : listDevices()) {
-        if (device.inputChannels > 0) { inputs.push_back(std::move(device)); }
+        if ((output ? device.outputChannels : device.inputChannels) > 0) { candidates.push_back(std::move(device)); }
     }
-    for (const DeviceInfo& device : inputs) {
+    for (const DeviceInfo& device : candidates) {
         if (device.uid == query) { return device; }
     }
     std::vector<DeviceInfo> matches;
     const std::string needle = lowercase(query);
-    for (const DeviceInfo& device : inputs) {
+    for (const DeviceInfo& device : candidates) {
         if (!needle.empty() && lowercase(device.name).find(needle) != std::string::npos) { matches.push_back(device); }
     }
     if (matches.size() == 1) { return matches.front(); }
     if (matches.empty()) {
-        throw std::runtime_error("no input device matches \"" + query + "\"; see `mixer devices`");
+        throw std::runtime_error("no " + kind + " device matches \"" + query + "\"; see `mixer devices`");
     }
     std::string names;
     for (const DeviceInfo& device : matches) { names += "\n  " + device.name + "  (" + device.uid + ")"; }
-    throw std::runtime_error("\"" + query + "\" matches several input devices; use a UID:" + names);
+    throw std::runtime_error("\"" + query + "\" matches several " + kind + " devices; use a UID:" + names);
+}
+
+}   // namespace
+
+DeviceInfo findInputDevice(const std::string& query) { return findDevice(query, false); }
+
+DeviceInfo findOutputDevice(const std::string& query)
+{
+    if (const std::optional<DeviceInfo> exact = deviceForUID(query); exact && exact->outputChannels > 0) { return *exact; }
+    return findDevice(query, true);
+}
+
+std::pair<uint32_t, uint32_t> stereoChannels(const DeviceInfo& device)
+{
+    if (device.outputChannels < 2) { return { 0, 0 }; }
+    // The device's own answer counts channels from 1.
+    const AudioObjectPropertyAddress a = address(kAudioDevicePropertyPreferredChannelsForStereo, kAudioObjectPropertyScopeOutput);
+    UInt32 pair[2] = { 0, 0 };
+    UInt32 size = sizeof(pair);
+    if (AudioObjectGetPropertyData(device.id, &a, 0, nullptr, &size, pair) == noErr && size == sizeof(pair) &&
+        pair[0] >= 1 && pair[1] >= 1 && pair[0] <= device.outputChannels && pair[1] <= device.outputChannels &&
+        pair[0] != pair[1]) {
+        return { pair[0] - 1, pair[1] - 1 };
+    }
+    return { 0, 1 };
+}
+
+uint32_t reportedLatency(AudioObjectID device, AudioObjectPropertyScope scope)
+{
+    UInt32 latency = 0, safety = 0, stream = 0;
+    get(device, kAudioDevicePropertyLatency, scope, latency);
+    get(device, kAudioDevicePropertySafetyOffset, scope, safety);
+    const std::vector<AudioObjectID> streams = getArray<AudioObjectID>(device, kAudioDevicePropertyStreams, scope);
+    if (!streams.empty()) { get(streams.front(), kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, stream); }
+    return latency + safety + stream;
 }
 
 std::string firmwareVersion(AudioObjectID device)

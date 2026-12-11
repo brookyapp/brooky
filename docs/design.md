@@ -1,6 +1,6 @@
 # Design: architecture of the first version
 
-Living document, last updated **December 2026**. Builds on the [research](research.md) and records decisions and open questions. The driver (stage 1) and an engine that mixes several devices, each on its own clock and at its own rate (stages 2–3), exist; what was built and measured is in the [roadmap](roadmap.md). Sections about later stages are still plans.
+Living document, last updated **December 2026**. Builds on the [research](research.md) and records decisions and open questions. The driver (stage 1) and an engine that mixes several devices, each on its own clock and at its own rate, into the virtual input and into a separate monitor output (stages 2–4), exist; what was built and measured is in the [roadmap](roadmap.md). Sections about later stages are still plans.
 
 ## 1. Goals
 
@@ -81,14 +81,18 @@ flowchart LR
     end
     subgraph app [Application]
       direction LR
-      CapHX[HX capture] --> RHX[HX ring<br/>8 channels] --> SHX[HX resampler]
-      CapMic[mic capture] --> RMic[mic ring] --> SMic[mic resampler]
-      SHX --> Strips[strips:<br/>channels, gain, pan, mute]
-      SMic --> Strips
-      Strips --> Send[Send bus<br/>stereo]
-      Strips --> Mon[Monitor bus<br/>stereo]
-      Send --> OutV[AUHAL → hidden output]
-      Mon --> RMon[monitor ring] --> SMon[resampler] --> OutM[AUHAL → headphones]
+      CapHX[HX capture]
+      CapMic[mic capture]
+      CapHX --> FS1[ring + resampler<br/>to the virtual device's clock]
+      CapMic --> FS2[ring + resampler<br/>to the virtual device's clock]
+      FS1 --> Send[Send bus:<br/>strips at their send levels]
+      FS2 --> Send
+      CapHX --> FM1[ring + resampler<br/>to the headphones' clock]
+      CapMic --> FM2[ring + resampler<br/>to the headphones' clock]
+      FM1 --> Mon[Monitor bus:<br/>strips at their monitor levels]
+      FM2 --> Mon
+      Send --> OutV[hidden output]
+      Mon --> OutM[headphones' output]
     end
     subgraph drv [Driver in coreaudiod]
       Hidden[hidden output] --> DRing[ring] --> VIn[virtual input<br/>Audio Mixer Out]
@@ -103,7 +107,7 @@ flowchart LR
 Components:
 
 - **Driver** — C, AudioServerPlugIn, no logic (as in OpenConnct). Publishes the "hidden output + visible input" pair. Stereo in v1, multichannel later.
-- **Engine** — C++ real-time part plus a thin Swift control layer. Per-device capture, and for each device its own ring, drift controller and resampler; then strips, buses, meters. Real-time rules as in the [research, §7](research.md#7-architecture-of-a-custom-application). The core that moves and mixes samples contains no Core Audio calls, so it is tested without hardware; a thin layer connects it to the HAL. Until the app exists the engine runs as a command-line tool, `mixer`.
+- **Engine** — C++ real-time part plus a thin Swift control layer. Per-device capture; for each bus, a ring, drift controller and resampler per device, then the strips at that bus's levels, and meters. Each bus is paced by the device it plays to (§4, "Monitoring as built"). Real-time rules as in the [research, §7](research.md#7-architecture-of-a-custom-application). The core that moves and mixes samples contains no Core Audio calls, so it is tested without hardware; a thin layer connects it to the HAL. Until the app exists the engine runs as a command-line tool, `mixer`.
 - **UI** — SwiftUI. Devices, strips with channel selection, Send/Monitor, meters. A modern interface of our own.
 - **Driver installer** — inside the app (see §5).
 
@@ -140,7 +144,7 @@ Any combination of devices therefore works **without changing the devices' own s
 | **A. Virtual device clock** (as in OpenConnct) | The engine ticks from the AUHAL output into the driver's hidden output; the driver derives time from `mach_absolute_time()` | Never disappears: any USB cable can be pulled and the call continues | **Every** physical device is resampled, including the main HX | PoC and MVP |
 | **B. Clock of a chosen device** ("Clock: HX Stomp") | The app measures the HX's actual rate and passes it to the driver; the driver timestamps the virtual input at that rate | The HX → Send path has **no SRC at all**: at unity gain and matching rate, samples are untouched | The driver gets more complex (needs an app → driver channel); falling back to A when the HX disconnects | After MVP, if measurements show SRC is audible |
 
-Monitoring is also a follower domain: the Monitor bus is written to its own ring and resampled to the headphones' clock. If the headphones hang off the same HX and the HX is master, no SRC is needed.
+Monitoring was first planned as one more follower: the finished Monitor mix written to a ring and resampled to the headphones' clock. It was built the other way round — the headphones' clock paces the Monitor bus and every input follows it — because that costs one cushion on the way to the ears instead of two, and none at all for an input on the headphones' own device. See "Monitoring as built" below.
 
 ### Rate changes at runtime
 
@@ -197,7 +201,33 @@ Corrections are a few parts per million, changing over seconds. That is some fou
 
 - **Measured quality** (tests, no hardware): response flat within 0.002 dB to 20 kHz; a tone comes out with everything else about 100 dB or more below it for a 48 kHz device, and more than 95 dB up to 18 kHz for a 44.1 kHz device; when the rate is lowered, frequencies clear of the output's limit (28 kHz and up for a 96 kHz device) are rejected by more than 95 dB. Only the top of the band of a 44.1 kHz device is weaker: a 20 kHz tone leaves an image at −74 dB, at 23.9 kHz, where nothing is audible.
 - **Bypass:** a source produced on the master clock at the session rate (today only the synthetic test source) is copied without the resampler, bit for bit. A real device is always resampled, even at the same nominal rate, because its clock is its own. This changes with master option B.
-- **Latency** through the engine is the intended distance above: 672 device frames, 14.0 ms, with the default 256-frame buffers on both sides at 48 kHz; 0.67 ms of it is the filter. Smaller buffers shorten it proportionally. The tests check that the real delay equals this figure and is the same after minutes as at the start. It does not include the device's own input latency or the virtual device's ring.
+- **Latency** through the engine is the intended distance above: 672 device frames, 14.0 ms, with the default 256-frame buffers on both sides at 48 kHz; 0.67 ms of it is the filter. Smaller buffers shorten it (6.0 ms with 64-frame buffers; the slack does not shrink with them). The tests check that the real delay equals this figure and is the same after minutes as at the start. It does not include the device's own input latency, the output device's one buffer of lead, or the virtual device's ring.
+
+### Monitoring as built (stage 4)
+
+**Two buses, two masters.** The Send bus is paced by the virtual device, the Monitor bus by the device it plays on. Each is a complete instance of the same engine core: the input devices' callbacks hand every recorded block to both, and each core follows every input with a ring, controller and resampler of its own, towards its own master. Nothing is shared between the buses but the captured audio, so the monitor device's clock, rate and troubles never touch what goes to the call, and the other way round.
+
+What it costs is a second resampler per input. What it buys:
+
+| | Mix once, then resample the mix to the headphones (the original plan) | A bus per master (built) |
+|---|---|---|
+| Cushions between an input and the ears | Two: input → virtual clock, then mix → headphones' clock | One: input → headphones' clock |
+| An input on the headphones' own device | Still both cushions | None |
+| The virtual device restarts or hiccups | The monitor hears it | The monitor does not notice |
+
+**The input that is the monitor device.** An interface with a guitar on its inputs and headphones on its outputs is one device with one clock, and the HAL calls the app once per cycle with both what was recorded and room for what is to be played. That input is marked *in step*: its blocks go into the Monitor mix as they arrive, sample for sample, with no ring, no resampler and no delay added. What remains is what the HAL itself imposes on any program: a recorded block is handed over only when it is complete, and a block to play is asked for one buffer ahead — two buffers in all, plus the device's safety offsets. Where the HAL places the buffers in time was measured on four devices here; two buffers are 2.7 ms with 64-frame buffers at 48 kHz and 10.7 ms with the default 256.
+
+**Every other input** reaches the monitor through its cushion for that bus, as it reaches Send: 14 ms at default buffers, plus the monitor device's one buffer.
+
+**Strips** have a level and an on/off switch per bus on top of their own gain, pan and mute (`send=`, `mon=` on the command line). Typical: the guitar in both; the voice in Send only, since hearing your own voice late is worse than not hearing it.
+
+**Where the mix lands.** On the two channels the output device names as its stereo pair (`kAudioDevicePropertyPreferredChannelsForStereo`), wherever they are among its channels and buffers; a device with a single channel gets both sides at half level. The other channels are left silent. The device keeps its sample rate; the Monitor bus runs at it.
+
+**Timing comes from the HAL.** The controllers need to know when each block arrived. Since stage 4 they use the cycle time the HAL passes to each callback, which follows the device's clock evenly, instead of reading a clock inside the callback, which is late by however long the thread took to wake up. With real devices the measured distance from the cushion moves about half as much as before: typically by under one frame within a second, at worst by 2.3, where it was 1.5 and 4.3.
+
+**The loop is measured, not only estimated.** `mixer loop` plays six short sweeps on the monitor device instead of the mix and looks for them in the mix that would have been played. If the sound gets back in — speakers to microphone, or a cable from an output to an input — it appears there later by the whole loop: output device, air or cable, input device, engine. Because the mix itself is not played meanwhile, nothing can feed back. The session also prints an estimate from the figures the devices report; devices are not always truthful there, which is why there is a measurement.
+
+**Feedback** is the user's to avoid for now: a microphone that hears the monitor speakers and is in the monitor mix will howl. On the command line that is `mon=off` on its strip; the app will default microphones to off in the monitor when the monitor is not headphones.
 
 ## 5. A virtual device without SIP
 
@@ -280,11 +310,11 @@ Session     rate, master clock, strips, preset
 | **1. Loopback driver** | "Hidden output + visible input", 2 channels, 48 kHz; fake-host tests; "tone → input" probe | Bit-exact samples through the loop; the input is visible in Zoom |
 | **2. Engine, one domain** | One input device → strips → Send into the driver; master clock = virtual device; no resampler yet | L-only/R-only test; all 8 channels in turn |
 | **3. Several devices** | Any number of input devices, each on its own clock and at its own rate; a ring, a PI controller and a sinc resampler per device | 2 hours with no growing latency or drop/repeat; resampler frequency response and distortion |
-| **4. Monitoring** | Monitor bus to a separate device | Loop latency measured |
+| **4. Monitoring** | A Monitor bus on any output device, paced by that device; per-bus levels on every strip; no added delay for an input on the monitor device itself | Loop latency measured |
 | **5. MVP** | UI, presets, driver installer, device reconnects, multi-rate driver | Checklist from the [research, §10](research.md#10-proposed-mvp-and-acceptance-criteria) |
 | **6. Beyond** | Device master clock (option B), multichannel virtual output for DAWs | Based on measurements |
 
-Stages 0–3 are detailed in the [roadmap](roadmap.md), with what was built and measured.
+Stages 0–4 are detailed in the [roadmap](roadmap.md), with what was built and measured.
 
 ## 8. Decisions
 
@@ -294,6 +324,7 @@ Stages 0–3 are detailed in the [roadmap](roadmap.md), with what was built and 
 - **Pan law: −3 dB constant power** for mono strips; balance for stereo strips (§6).
 - **Updates never need manual steps** (§5): the driver is versioned separately and replaced in place with one password, at a moment the user chooses.
 - **Every device is resampled to the master clock** by its own windowed-sinc resampler under a PI controller (§4, "As built"). Nothing is dropped or repeated to stay in step; that happens only as a counted fallback when a device stalls.
+- **Each bus is paced by the device it plays to** (§4, "Monitoring as built"): Send by the virtual device, Monitor by the headphones or speakers. Inputs are followed once per bus. An input on the monitor device itself is passed to the monitor without a cushion.
 
 ## 9. Open questions
 
