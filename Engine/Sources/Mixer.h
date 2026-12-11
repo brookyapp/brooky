@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -58,29 +59,92 @@ StripGains stripGains(const Strip& strip) noexcept;
 // Throws std::invalid_argument.
 Strip parseStrip(const std::string& spec);
 
+// Mixes the strips of a bus. The strips can be changed while audio runs.
+//
+// A bus has kMaxStrips slots; a strip lives in one of them. The control
+// thread changes a slot with setStrip() or empties it with clearStrip(); the
+// audio thread picks the change up at its next block. Neither side waits for
+// the other or allocates: the control thread fills a spare copy of the whole
+// table and swaps it in (a triple buffer), and the audio thread takes the
+// newest copy when there is one.
+//
+// Changes are never applied in one step, which would click. Every slot's two
+// gains move to their new values in a straight line over rampFrames frames.
+// A strip that is muted, switched off or removed fades out; a new strip
+// fades in. A strip whose channels change fades out on the old channels and
+// in on the new ones. Once a ramp is over the gains are exactly the values
+// asked for, so a stereo strip at unity is bit for bit again.
 class Mixer {
 public:
-    // `sourceChannels[s]` is the channel count of source s. Throws
-    // std::invalid_argument if a strip names a source or channel that does
-    // not exist.
-    Mixer(const std::vector<uint32_t>& sourceChannels, const std::vector<Strip>& strips);
+    static constexpr uint32_t kMaxStrips = 64;
+    static constexpr uint32_t kDefaultRampFrames = 480;   // 10 ms at 48 kHz
+
+    // `sourceChannels[s]` is the channel count of source s. The strips take
+    // slots 0, 1, … and are in effect from the first frame, without a ramp.
+    // Throws std::invalid_argument if a strip names a source or channel that
+    // does not exist, or if there are more than kMaxStrips.
+    Mixer(const std::vector<uint32_t>& sourceChannels, const std::vector<Strip>& strips,
+          uint32_t rampFrames = kDefaultRampFrames);
+
+    Mixer(const Mixer&) = delete;
+    Mixer& operator=(const Mixer&) = delete;
 
     uint32_t sources() const noexcept { return static_cast<uint32_t>(sourceChannels_.size()); }
     uint32_t channels(uint32_t source) const noexcept { return sourceChannels_[source]; }
+    uint32_t rampFrames() const noexcept { return rampFrames_; }
 
-    // Realtime. `inputs[s]` holds `frames` interleaved frames of source s, or
-    // is null while that source has nothing to give; its strips are then
-    // left out. `out` receives `frames` interleaved stereo frames.
+    // Control thread: one at a time, never the audio thread. Puts `strip`
+    // into `slot`, replacing whatever was there. Throws std::invalid_argument
+    // for a slot, source or channel that does not exist; nothing changes then.
+    void setStrip(uint32_t slot, const Strip& strip);
+    // Control thread. Empties the slot: its strip fades out.
+    void clearStrip(uint32_t slot);
+
+    // Realtime, one thread. `inputs[s]` holds `frames` interleaved frames of
+    // source s, or is null while that source has nothing to give; its strips
+    // are then left out, though their ramps go on. `out` receives `frames`
+    // interleaved stereo frames.
     //
     // A single stereo strip at 0 dB with centred balance copies its two source
     // channels through bit for bit.
-    void process(const float* const* inputs, float* out, uint32_t frames) const noexcept;
+    void process(const float* const* inputs, float* out, uint32_t frames) noexcept;
 
 private:
-    struct Route { uint32_t source, sourceLeft, sourceRight; float gainLeft, gainRight; };
+    // What a slot should be doing, as the control thread last said.
+    struct Target {
+        bool     used = false;
+        uint32_t source = 0, left = 0, right = 0;
+        float    gainLeft = 0.0f, gainRight = 0.0f;     // 0 for a muted strip
+    };
+    struct Table { Target slots[kMaxStrips]; };
 
-    std::vector<uint32_t>   sourceChannels_;
-    std::vector<Route>      routes_;    // muted strips are left out
+    // What a slot is doing; the audio thread only.
+    struct Live {
+        bool     routed = false;            // has channels and may be heard
+        uint32_t source = 0, left = 0, right = 0;
+        float    gainLeft = 0.0f, gainRight = 0.0f;
+        float    toLeft = 0.0f, toRight = 0.0f;         // where the ramp ends
+        float    fromLeft = 0.0f, fromRight = 0.0f;     // where it started
+        uint32_t done = 0, length = 0;                  // frames of the ramp gone, and in all
+    };
+
+    static Target targetFor(const Strip& strip) noexcept;
+    void check(uint32_t slot, const Strip& strip) const;
+    void publish() noexcept;
+    const Table& latest() noexcept;
+    void mixSlot(Live& live, const float* in, float* out, uint32_t frames, bool first) const noexcept;
+
+    const std::vector<uint32_t> sourceChannels_;
+    const uint32_t              rampFrames_;
+
+    Table                       wanted_;        // control thread: the table as it should be
+    Table                       tables_[3];     // the triple buffer
+    uint32_t                    back_ = 0;      // control thread's spare copy
+    uint32_t                    front_ = 1;     // audio thread's copy
+    std::atomic<uint32_t>       middle_{2};     // the copy in between; kFresh when newer than front_
+    static constexpr uint32_t   kFresh = 4;
+
+    Live                        live_[kMaxStrips];
 };
 
 }   // namespace am

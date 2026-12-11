@@ -1,6 +1,6 @@
 # Design: architecture of the first version
 
-Living document, last updated **December 2026**. Builds on the [research](research.md) and records decisions and open questions. The driver (stage 1) and an engine that mixes several devices, each on its own clock and at its own rate, into the virtual input and into a separate monitor output (stages 2–4), exist; what was built and measured is in the [roadmap](roadmap.md). Sections about later stages are still plans.
+Living document, last updated **December 2026**. Builds on the [research](research.md) and records decisions and open questions. The driver (stage 1), an engine that mixes several devices, each on its own clock and at its own rate, into the virtual input and into a separate monitor output (stages 2–4), and a first SwiftUI app that drives it with strips changed live (stage 5, first part) exist; what was built and measured is in the [roadmap](roadmap.md). Sections about later stages are still plans.
 
 ## 1. Goals
 
@@ -10,7 +10,7 @@ Living document, last updated **December 2026**. Builds on the [research](resear
 4. **A virtual input** "Audio Mixer Out" (working name) that Zoom, OBS, DAWs and any Core Audio app can select. The receiving app needs no extra permissions.
 5. **Separate monitoring** to headphones/speakers, independent of what goes to the call.
 
-Non-goals for the first version: per-app audio capture (process taps), effect plug-ins, network transport, Windows/Linux.
+Non-goals for the first version: effect plug-ins, network transport, Windows/Linux. Capturing an app's or the whole system's sound (process taps) was one at first; it is now planned for stage 5 ([roadmap](roadmap.md#rest-of-stage-5)).
 
 ## 2. Lessons from OpenConnct
 
@@ -107,8 +107,17 @@ flowchart LR
 Components:
 
 - **Driver** — C, AudioServerPlugIn, no logic (as in OpenConnct). Publishes the "hidden output + visible input" pair. Stereo in v1, multichannel later.
-- **Engine** — C++ real-time part plus a thin Swift control layer. Per-device capture; for each bus, a ring, drift controller and resampler per device, then the strips at that bus's levels, and meters. Each bus is paced by the device it plays to (§4, "Monitoring as built"). Real-time rules as in the [research, §7](research.md#7-architecture-of-a-custom-application). The core that moves and mixes samples contains no Core Audio calls, so it is tested without hardware; a thin layer connects it to the HAL. Until the app exists the engine runs as a command-line tool, `mixer`.
-- **UI** — SwiftUI. Devices, strips with channel selection, Send/Monitor, meters. A modern interface of our own.
+- **Engine** — C++ real-time part plus a thin control layer. Per-device capture; for each bus, a ring, drift controller and resampler per device, then the strips at that bus's levels, and meters. Each bus is paced by the device it plays to (§4, "Monitoring as built"). Real-time rules as in the [research, §7](research.md#7-architecture-of-a-custom-application). The core that moves and mixes samples contains no Core Audio calls, so it is tested without hardware; a thin layer connects it to the HAL. Strips change while audio runs (see "Live control as built" below). The engine also runs as a command-line tool, `mixer`.
+- **Control layer** — a small C interface over the engine's `Session` (`Engine/Bridge`): devices, the driver's state, a session built from inputs, strips and a monitor device, live strip changes, meters and status. Plain C rather than Swift's C++ interoperability: Swift imports it through a module map, the app's build needs no C++ settings, and the boundary stays narrow enough to read in one sitting. Everything is called from the app's main thread; none of it waits for the audio threads.
+- **UI** — SwiftUI (`App/`). Devices, strips with channel selection, Send/Monitor, meters. A modern interface of our own.
+
+### Live control as built (stage 5)
+
+Strips are not fixed when a session starts. Each bus's mixer has a fixed table of 64 strip slots; a strip lives in one, by id, in both buses at once.
+
+- **Handing over a change.** The control thread writes the whole table into a spare copy and swaps it with the copy in between; the audio thread, at the start of each block, swaps that one with its own if it is newer. Three copies, two atomic exchanges, no lock, no allocation, and the audio thread always sees a complete table, never half of one change.
+- **Applying it.** A change never takes effect in one step, which would click. Each slot's left and right gains move in a straight line to their new values over 10 ms at the bus's rate. A muted, switched-off or removed strip fades to zero and then leaves the mix altogether, so it adds nothing — not even zeros — to the others. A strip whose channels change fades out on the old channels, is silent for at most the rest of that block, and fades in on the new ones. When a ramp ends the gain is exactly the value asked for, so a stereo strip at unity is bit for bit again.
+- **What still needs a new session:** another set of input devices, or another monitor device. The app rebuilds the session for those, which costs a moment of silence.
 - **Driver installer** — inside the app (see §5).
 
 ## 4. Sample rates and clocks
@@ -227,7 +236,7 @@ What it costs is a second resampler per input. What it buys:
 
 **The loop is measured, not only estimated.** `mixer loop` plays six short sweeps on the monitor device instead of the mix and looks for them in the mix that would have been played. If the sound gets back in — speakers to microphone, or a cable from an output to an input — it appears there later by the whole loop: output device, air or cable, input device, engine. Because the mix itself is not played meanwhile, nothing can feed back. The session also prints an estimate from the figures the devices report; devices are not always truthful there, which is why there is a measurement.
 
-**Feedback** is the user's to avoid for now: a microphone that hears the monitor speakers and is in the monitor mix will howl. On the command line that is `mon=off` on its strip; the app will default microphones to off in the monitor when the monitor is not headphones.
+**Feedback** is the user's to avoid for now: a microphone that hears the monitor speakers and is in the monitor mix will howl. On the command line that is `mon=off` on its strip. The app starts the built-in microphone out of the monitor mix, since it sits next to the built-in speakers; telling headphones from speakers, and doing the same for other microphones, is still to come.
 
 ## 5. A virtual device without SIP
 
@@ -301,6 +310,7 @@ Session     rate, master clock, strips, preset
 - A mono strip is placed with a constant-power pan: at the centre it is 3 dB down in both sides (so its loudness does not change as it moves), and at either end it is at full level in one side and absent from the other.
 - A stereo strip has balance instead of pan: at the centre both sides pass at full level, untouched; off centre the opposite side is turned down. Its two sides are never blended.
 - Everything is stored by device UID, not by `AudioObjectID` or name.
+- In the app (`App/Sources/Model.swift`) an input is a device UID with its strips; a strip has kind, channels, gain, pan, mute and a level and on/off per bus. Solo, the session rate and master-clock choice are not there yet. The session the engine runs is built from this model, and every later change of a strip is passed to it live.
 
 ## 7. Roadmap
 
@@ -311,10 +321,10 @@ Session     rate, master clock, strips, preset
 | **2. Engine, one domain** | One input device → strips → Send into the driver; master clock = virtual device; no resampler yet | L-only/R-only test; all 8 channels in turn |
 | **3. Several devices** | Any number of input devices, each on its own clock and at its own rate; a ring, a PI controller and a sinc resampler per device | 2 hours with no growing latency or drop/repeat; resampler frequency response and distortion |
 | **4. Monitoring** | A Monitor bus on any output device, paced by that device; per-bus levels on every strip; no added delay for an input on the monitor device itself | Loop latency measured |
-| **5. MVP** | UI, presets, driver installer, device reconnects, multi-rate driver | Checklist from the [research, §10](research.md#10-proposed-mvp-and-acceptance-criteria) |
+| **5. MVP** | UI with strips changed live (first part done), presets, driver installer, device reconnects, multi-rate driver, an app's or the system's sound as an input | Checklist from the [research, §10](research.md#10-proposed-mvp-and-acceptance-criteria) |
 | **6. Beyond** | Device master clock (option B), multichannel virtual output for DAWs | Based on measurements |
 
-Stages 0–4 are detailed in the [roadmap](roadmap.md), with what was built and measured.
+Stages 0–4 and the first part of stage 5 are detailed in the [roadmap](roadmap.md), with what was built and measured.
 
 ## 8. Decisions
 
@@ -324,6 +334,8 @@ Stages 0–4 are detailed in the [roadmap](roadmap.md), with what was built and 
 - **Pan law: −3 dB constant power** for mono strips; balance for stereo strips (§6).
 - **Updates never need manual steps** (§5): the driver is versioned separately and replaced in place with one password, at a moment the user chooses.
 - **Every device is resampled to the master clock** by its own windowed-sinc resampler under a PI controller (§4, "As built"). Nothing is dropped or repeated to stay in step; that happens only as a counted fallback when a device stalls.
+- **The app is built by the Makefile with `swiftc`**, like everything else: no XcodeGen, no SwiftPM. The engine goes into a static library; the Swift sources are compiled per architecture against it and joined with `lipo`; the bundle is assembled and signed by the same Makefile. `make` builds everything from the command line. **An Xcode project sits next to it** (`App/AudioMixer.xcodeproj`) for SwiftUI previews and the debugger. It follows the source folders by itself, so it lists no files, and its settings are in `App/AudioMixer.xcconfig`, which the Makefile reads for the app's name, bundle ID and version: one place for each value, and two builds of the same files.
+- **The app reaches the engine through a plain C interface** (§3), not Swift's C++ interoperability.
 - **Each bus is paced by the device it plays to** (§4, "Monitoring as built"): Send by the virtual device, Monitor by the headphones or speakers. Inputs are followed once per bus. An input on the monitor device itself is passed to the monitor without a cushion.
 
 ## 9. Open questions
@@ -331,4 +343,3 @@ Stages 0–4 are detailed in the [roadmap](roadmap.md), with what was built and 
 - **Apple Developer Program ($99/year)** — needed for Developer ID signing and notarization of releases. Not needed for development: an ad-hoc signed driver loads locally (see §5).
 - **Name** of the app and the virtual device. The device UIDs cannot change after the first public release.
 - **How app updates reach users** (stage 5). Sparkle is the usual answer for apps outside the Mac App Store: checks a feed, verifies a signature, replaces the app. It would be the project's first third-party dependency (MIT-licensed, used as a library, not copied). Alternatives: a Homebrew cask, or only a "new version available" link to the release page.
-- **How to build the app** (Xcode project, XcodeGen or SwiftPM) — when the SwiftUI app starts in stage 5. The engine and tools build with Make.

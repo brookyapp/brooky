@@ -18,6 +18,14 @@ std::vector<uint32_t> channelCounts(const EngineConfig& config)
     return counts;
 }
 
+uint32_t rampFramesFor(const EngineConfig& config)
+{
+    if (!(config.rampSeconds >= 0.0 && config.rampSeconds <= 1.0)) {
+        throw std::invalid_argument("a strip's ramp has to be 0 to 1 s long");
+    }
+    return static_cast<uint32_t>(std::lround(config.rampSeconds * config.sessionRate));
+}
+
 }   // namespace
 
 // One input device.
@@ -152,7 +160,7 @@ bool EngineCore::Source::readStamp() noexcept
 }
 
 EngineCore::EngineCore(const EngineConfig& config)
-    : sessionRate_(config.sessionRate), mixer_(channelCounts(config), config.strips)
+    : sessionRate_(config.sessionRate), mixer_(channelCounts(config), config.strips, rampFramesFor(config))
 {
     for (const SourceConfig& source : config.sources) {
         sources_.push_back(std::make_unique<Source>(source, config.sessionRate, config.slack));

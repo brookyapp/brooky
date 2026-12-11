@@ -2,7 +2,7 @@
 
 An open-source mixer for macOS (in design): several physical audio sources → channel selection and mixing → a virtual audio input for Zoom, OBS, DAWs and any other app.
 
-**Status: early development.** The virtual-device driver works (stage 1), and a command-line engine mixes several input devices into it, each on its own clock and at its own sample rate, with a separate monitor mix on headphones or speakers (stages 2–4). The app itself is still to come. See the [design](docs/design.md) and the [roadmap](docs/roadmap.md).
+**Status: early development.** The virtual-device driver works (stage 1), and an engine mixes several input devices into it, each on its own clock and at its own sample rate, with a separate monitor mix on headphones or speakers (stages 2–4). A first macOS app drives the engine: add devices, build strips, change levels while listening, watch the meters (stage 5, first part). Presets, an installer inside the app and surviving unplugged devices are still to come. See the [design](docs/design.md) and the [roadmap](docs/roadmap.md).
 
 ## Why
 
@@ -21,7 +21,7 @@ Planned features:
 
 - [Research](docs/research.md) (checked 15 November 2026): existing solutions and their limits, system APIs, architecture options, effort estimates, acceptance criteria.
 - [Design](docs/design.md): a standalone app with its own virtual device installed without SIP changes, multichannel capture, clock domains and sample-rate handling, lessons from OpenConnct.
-- [Roadmap](docs/roadmap.md): stages 0–4 — repository skeleton, the loopback driver that publishes the virtual input, the engine, mixing several devices on their own clocks, and monitoring — with what was built and measured.
+- [Roadmap](docs/roadmap.md): stages 0–5 — repository skeleton, the loopback driver that publishes the virtual input, the engine, mixing several devices on their own clocks, monitoring, and the first part of the app — with what was built and measured.
 
 Key findings so far:
 
@@ -37,7 +37,7 @@ All code in this repository is original. Other projects are studied for ideas on
 Requires macOS 14+ and Xcode 26 command-line tools.
 
 ```bash
-make               # build the driver, the engine and the tools into build/
+make               # build the driver, the engine, the tools and the app into build/
 make test          # driver against a fake Core Audio host + engine tests; no install, no hardware
 ```
 
@@ -48,6 +48,29 @@ make install-driver     # ad-hoc sign, copy to /Library/Audio/Plug-Ins/HAL, rest
 make test-e2e           # route test audio through the installed driver: every channel, the resampler, the monitor bus
 make uninstall-driver
 ```
+
+## The app
+
+With the driver installed, open the app:
+
+```bash
+make run-app            # builds build/AudioMixer.app and opens it
+```
+
+Add input devices from the list on the left, then press Start. Each input shows a meter for every channel and its strips: mono or stereo, which channels, gain, pan (or balance for a stereo strip), mute, and how much goes into each of the two mixes — **Send**, which apps record from "Audio Mixer Out", and **Monitor**, which plays on the device picked at the bottom. Changes to strips take effect while mixing, without clicks. Adding or removing a device, or picking another monitor device, restarts mixing for a moment.
+
+- The first Start asks for microphone access; without it macOS gives the app only silence.
+- The built-in microphone starts out of the monitor mix, so that it does not feed back through the built-in speakers.
+- A banner says when the driver is missing or older than the app, and when a device went away and mixing had to stop.
+- Settings are not saved between launches yet.
+
+For development, `open build/AudioMixer.app --args -ShowTestDevices YES` also offers a test tone as an input and the driver's hidden sink as a silent monitor, so the app can be tried without making a sound.
+
+### Working on the app in Xcode
+
+`App/AudioMixer.xcodeproj` is the same app as an Xcode project: open it to edit the SwiftUI views with live previews and to run the app under the debugger. It builds the same files as `make app`, and both read the app's name, bundle ID and version from `App/AudioMixer.xcconfig`. The previews use made-up devices and levels, so they need no driver and make no sound. `make xcode` builds the project from the command line.
+
+## The command-line engine
 
 With the driver installed, `build/mixer` mixes input devices into the virtual input "Audio Mixer Out", which any app can then select as its microphone:
 

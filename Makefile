@@ -12,6 +12,9 @@
 #   make sign              sign the driver (SIGN_IDENTITY, default ad-hoc "-")
 #   make install-driver    sign, then install into /Library/Audio/Plug-Ins/HAL (sudo)
 #   make uninstall-driver  remove it again (sudo)
+#   make app               build build/AudioMixer.app: the SwiftUI app (universal, ad-hoc signed)
+#   make run-app           build it and open it
+#   make xcode             build the app from App/AudioMixer.xcodeproj instead (Debug, needs Xcode)
 
 ARCHS          ?= arm64 x86_64
 SIGN_IDENTITY  ?= -
@@ -26,6 +29,19 @@ DRIVER_VERSION      := $(call id,AM_DRIVER_VERSION)
 DRIVER_FACTORY_UUID := $(call id,AM_DRIVER_FACTORY_UUID)
 DRIVER_FACTORY_FUNC := $(call id,AM_DRIVER_FACTORY_FUNC)
 
+# The app's identity is in App/AudioMixer.xcconfig, which Xcode reads too.
+APP_CONFIG := App/AudioMixer.xcconfig
+setting = $(shell sed -n 's/^$(1) *= *//p' $(APP_CONFIG))
+
+APP_NAME            := $(call setting,APP_DISPLAY_NAME)
+APP_EXECUTABLE      := $(call setting,PRODUCT_NAME)
+APP_BUNDLE_ID       := $(call setting,PRODUCT_BUNDLE_IDENTIFIER)
+APP_VERSION         := $(call setting,MARKETING_VERSION)
+APP_BUILD_NUMBER    := $(call setting,CURRENT_PROJECT_VERSION)
+ifneq ($(call setting,MACOSX_DEPLOYMENT_TARGET),$(MIN_MACOS))
+$(error MACOSX_DEPLOYMENT_TARGET in $(APP_CONFIG) is not MIN_MACOS ($(MIN_MACOS)))
+endif
+
 BUILD   := build
 DRIVER  := $(BUILD)/$(DRIVER_NAME).driver
 DRIVER_BIN   := $(DRIVER)/Contents/MacOS/$(DRIVER_NAME)
@@ -33,6 +49,10 @@ DRIVER_PLIST := $(DRIVER)/Contents/Info.plist
 HARNESS := $(BUILD)/hal-harness
 PROBE   := $(BUILD)/probe
 MIXER   := $(BUILD)/mixer
+APP     := $(BUILD)/$(APP_EXECUTABLE).app
+APP_BIN      := $(APP)/Contents/MacOS/$(APP_EXECUTABLE)
+APP_PLIST    := $(APP)/Contents/Info.plist
+APP_SIGNED   := $(APP)/Contents/_CodeSignature/CodeResources
 
 ARCH_FLAGS := $(foreach a,$(ARCHS),-arch $(a))
 CFLAGS := -std=c11 -Wall -Wextra -Werror -O2 -g \
@@ -51,6 +71,15 @@ ENGINE_SOURCES := $(wildcard Engine/Sources/*.cpp)
 ENGINE_HEADERS := $(wildcard Engine/Sources/*.h) Shared/TestSignal.h $(IDENTITY)
 ENGINE_TEST_SOURCES := $(wildcard Engine/Tests/*.cpp)
 
+# The app: the whole engine plus its C interface (Engine/Bridge) in a static
+# library, and the SwiftUI sources compiled once per architecture against it.
+BRIDGE         := Engine/Bridge
+ENGINE_LIB     := $(BUILD)/libengine.a
+ENGINE_OBJECTS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(ENGINE_SOURCES) $(BRIDGE)/AudioMixerEngine.cpp)
+APP_SOURCES    := $(wildcard App/Sources/*.swift)
+SWIFTFLAGS     := -O -wmo -swift-version 6 -parse-as-library -I $(BRIDGE) -module-cache-path $(BUILD)/module-cache
+APP_FRAMEWORKS := $(FRAMEWORKS) -framework AVFoundation -framework AppKit -framework SwiftUI -lc++
+
 # make test-engine SANITIZE=thread builds a separate, single-architecture binary.
 SANITIZE ?=
 ifeq ($(SANITIZE),)
@@ -61,9 +90,9 @@ ENGINE_TESTS := $(BUILD)/engine-tests-sanitized
 ENGINE_TEST_FLAGS := $(filter-out $(ARCH_FLAGS),$(CXXFLAGS)) -fsanitize=$(SANITIZE) -fno-sanitize-recover=all
 endif
 
-.PHONY: all test driver test-driver test-engine test-engine-long mixer probe test-e2e sign install-driver uninstall-driver clean FORCE
+.PHONY: all test driver test-driver test-engine test-engine-long mixer probe test-e2e sign install-driver uninstall-driver app run-app xcode clean FORCE
 
-all: driver $(HARNESS) $(PROBE) $(MIXER)
+all: driver $(HARNESS) $(PROBE) $(MIXER) app
 
 test: test-driver test-engine
 
@@ -107,6 +136,53 @@ $(MIXER): Tools/mixer/main.cpp $(ENGINE_SOURCES) $(ENGINE_HEADERS) | $(BUILD)
 	clang++ $(CXXFLAGS) $(FRAMEWORKS) -o $@ Tools/mixer/main.cpp $(ENGINE_SOURCES)
 
 mixer: $(MIXER)
+
+$(BUILD)/obj/%.o: %.cpp $(ENGINE_HEADERS) $(BRIDGE)/AudioMixerEngine.h
+	@mkdir -p $(dir $@)
+	clang++ $(CXXFLAGS) -I$(BRIDGE) -c -o $@ $<
+
+$(ENGINE_LIB): $(ENGINE_OBJECTS)
+	rm -f $@
+	libtool -static -o $@ $^
+
+$(BUILD)/app-%/$(APP_EXECUTABLE): $(APP_SOURCES) $(ENGINE_LIB) $(BRIDGE)/AudioMixerEngine.h $(BRIDGE)/module.modulemap
+	@mkdir -p $(dir $@)
+	swiftc $(SWIFTFLAGS) -target $*-apple-macos$(MIN_MACOS) -o $@ $(APP_SOURCES) $(ENGINE_LIB) $(APP_FRAMEWORKS)
+
+$(APP_BIN): $(foreach a,$(ARCHS),$(BUILD)/app-$(a)/$(APP_EXECUTABLE))
+	@mkdir -p $(dir $@)
+	lipo -create -output $@ $^
+
+# App/Info.plist has Xcode's $(SETTING) placeholders; fill them in the same way.
+$(APP_PLIST): App/Info.plist $(APP_CONFIG)
+	@mkdir -p $(dir $@)
+	sed -e 's|$$(EXECUTABLE_NAME)|$(APP_EXECUTABLE)|g' \
+	    -e 's|$$(PRODUCT_BUNDLE_IDENTIFIER)|$(APP_BUNDLE_ID)|g' \
+	    -e 's|$$(APP_DISPLAY_NAME)|$(APP_NAME)|g' \
+	    -e 's|$$(MARKETING_VERSION)|$(APP_VERSION)|g' \
+	    -e 's|$$(CURRENT_PROJECT_VERSION)|$(APP_BUILD_NUMBER)|g' \
+	    -e 's|$$(MACOSX_DEPLOYMENT_TARGET)|$(MIN_MACOS)|g' $< > $@.tmp
+	@if grep -q '[$$](' $@.tmp; then echo "$@: a setting was left unfilled" >&2; exit 1; fi
+	mv $@.tmp $@
+	plutil -lint -s $@
+
+# Ad-hoc signed with the hardened runtime, as a release will be, so the
+# microphone entitlement is exercised during development too.
+$(APP_SIGNED): $(APP_BIN) $(APP_PLIST) App/AudioMixer.entitlements
+	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime --timestamp=none \
+	    --entitlements App/AudioMixer.entitlements $(APP)
+	codesign --verify --strict $(APP)
+
+app: $(APP_SIGNED)
+
+run-app: app
+	open $(APP)
+
+# The same app from App/AudioMixer.xcodeproj, Debug, with the SwiftUI previews
+# compiled in: checks that the Xcode project still builds.
+xcode:
+	xcodebuild -project App/AudioMixer.xcodeproj -scheme AudioMixer -configuration Debug \
+	    -destination 'platform=macOS,arch=$(shell uname -m)' -derivedDataPath $(BUILD)/xcode -quiet build
 
 test-e2e: $(MIXER) $(PROBE)
 	scripts/test-e2e.sh $(MIXER) $(PROBE)

@@ -350,7 +350,7 @@ static void testMixerSources()
     Strip first = mono(6, -1.0f);
     Strip second = mono(1, 1.0f);
     second.source = 1;
-    const Mixer mixer({ 8, 2 }, { first, second });
+    Mixer mixer({ 8, 2 }, { first, second });
     const float* both[2] = { eight.data(), two.data() };
     mixer.process(both, out.data(), kFrames);
     Carried l = carried(out.data(), kFrames, 0, 100), r = carried(out.data(), kFrames, 1, 5000);
@@ -644,6 +644,7 @@ int main(int argc, char** argv)
     testEngineThreads();
     runClockTests(longRuns);
     runMonitorTests();
+    runLiveTests();
     std::printf("%d checks, %d failed\n", gChecks, gFailures);
     return gFailures == 0 ? 0 : 1;
 }

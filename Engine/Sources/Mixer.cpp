@@ -118,52 +118,191 @@ Strip parseStrip(const std::string& spec)
     return strip;
 }
 
-Mixer::Mixer(const std::vector<uint32_t>& sourceChannels, const std::vector<Strip>& strips)
-    : sourceChannels_(sourceChannels)
+Mixer::Target Mixer::targetFor(const Strip& strip) noexcept
+{
+    Target target;
+    target.used = true;
+    target.source = strip.source;
+    target.left = strip.left;
+    target.right = strip.kind == Strip::Kind::Stereo ? strip.right : strip.left;
+    if (!strip.mute) {
+        const StripGains gains = stripGains(strip);
+        target.gainLeft = gains.left;
+        target.gainRight = gains.right;
+    }
+    return target;
+}
+
+void Mixer::check(uint32_t slot, const Strip& strip) const
+{
+    if (slot >= kMaxStrips) {
+        throw std::invalid_argument("a bus has room for " + std::to_string(kMaxStrips) + " strips");
+    }
+    if (strip.source >= sourceChannels_.size()) {
+        throw std::invalid_argument("a strip uses input " + std::to_string(strip.source + 1) + ", but there are only " +
+                                    std::to_string(sourceChannels_.size()));
+    }
+    const uint32_t channels = sourceChannels_[strip.source];
+    const uint32_t right = strip.kind == Strip::Kind::Stereo ? strip.right : strip.left;
+    if (strip.left >= channels || right >= channels) {
+        throw std::invalid_argument("a strip uses channel " + std::to_string(std::max(strip.left, right) + 1) +
+                                    ", but the input has only " + std::to_string(channels));
+    }
+}
+
+Mixer::Mixer(const std::vector<uint32_t>& sourceChannels, const std::vector<Strip>& strips, uint32_t rampFrames)
+    : sourceChannels_(sourceChannels), rampFrames_(rampFrames)
 {
     if (sourceChannels.empty()) { throw std::invalid_argument("there is no input"); }
     for (uint32_t channels : sourceChannels) {
         if (channels == 0) { throw std::invalid_argument("an input has no channels"); }
     }
-    for (const Strip& strip : strips) {
-        if (strip.source >= sourceChannels.size()) {
-            throw std::invalid_argument("a strip uses input " + std::to_string(strip.source + 1) + ", but there are only " +
-                                        std::to_string(sourceChannels.size()));
+    if (strips.size() > kMaxStrips) {
+        throw std::invalid_argument("a bus has room for " + std::to_string(kMaxStrips) + " strips");
+    }
+    for (uint32_t slot = 0; slot < strips.size(); ++slot) {
+        check(slot, strips[slot]);
+        const Target target = targetFor(strips[slot]);
+        wanted_.slots[slot] = target;
+        // In effect from the first frame: nothing to ramp from.
+        Live& live = live_[slot];
+        live.routed = target.gainLeft != 0.0f || target.gainRight != 0.0f;
+        live.source = target.source;
+        live.left = target.left;
+        live.right = target.right;
+        live.gainLeft = live.toLeft = live.fromLeft = target.gainLeft;
+        live.gainRight = live.toRight = live.fromRight = target.gainRight;
+    }
+    for (Table& table : tables_) { table = wanted_; }
+}
+
+void Mixer::setStrip(uint32_t slot, const Strip& strip)
+{
+    check(slot, strip);
+    wanted_.slots[slot] = targetFor(strip);
+    publish();
+}
+
+void Mixer::clearStrip(uint32_t slot)
+{
+    if (slot >= kMaxStrips) { throw std::invalid_argument("no such strip"); }
+    wanted_.slots[slot] = Target{};
+    publish();
+}
+
+// Control thread: hand the whole table over. The spare copy is filled, then
+// swapped with the one in between, which becomes the next spare.
+void Mixer::publish() noexcept
+{
+    tables_[back_] = wanted_;
+    back_ = middle_.exchange(back_ | kFresh, std::memory_order_acq_rel) & 3u;
+}
+
+// Audio thread: take the newest table if there is one since the last block.
+const Mixer::Table& Mixer::latest() noexcept
+{
+    if (middle_.load(std::memory_order_acquire) & kFresh) {
+        front_ = middle_.exchange(front_, std::memory_order_acq_rel) & 3u;
+    }
+    return tables_[front_];
+}
+
+namespace {
+
+// Gains a ramp has reached after `done` of `length` frames. std::lerp gives
+// exactly `to` at the end, so a ramp to unity ends at exactly 1.
+inline float rampGain(float from, float to, uint32_t done, uint32_t length) noexcept
+{
+    if (done >= length) { return to; }
+    return std::lerp(from, to, static_cast<float>(done) / static_cast<float>(length));
+}
+
+}   // namespace
+
+void Mixer::mixSlot(Live& live, const float* in, float* out, uint32_t frames, bool first) const noexcept
+{
+    const size_t stride = sourceChannels_[live.source];
+    const float* left = in + live.left;
+    const float* right = in + live.right;
+    uint32_t i = 0;
+
+    // The ramp, a gain for every frame.
+    const uint32_t ramp = std::min(frames, live.length - live.done);
+    for (; i < ramp; ++i) {
+        const uint32_t at = live.done + i + 1;
+        const float gl = rampGain(live.fromLeft, live.toLeft, at, live.length);
+        const float gr = rampGain(live.fromRight, live.toRight, at, live.length);
+        const float l = left[i * stride] * gl;
+        const float r = right[i * stride] * gr;
+        if (first) { out[2 * i] = l; out[2 * i + 1] = r; } else { out[2 * i] += l; out[2 * i + 1] += r; }
+    }
+    live.done += ramp;
+    live.gainLeft = rampGain(live.fromLeft, live.toLeft, live.done, live.length);
+    live.gainRight = rampGain(live.fromRight, live.toRight, live.done, live.length);
+
+    // Steady. Assign rather than add to zero for the first strip: x * 1
+    // keeps every bit of x.
+    const float gl = live.gainLeft, gr = live.gainRight;
+    if (first) {
+        for (; i < frames; ++i) {
+            out[2 * i]     = left[i * stride] * gl;
+            out[2 * i + 1] = right[i * stride] * gr;
         }
-        const uint32_t channels = sourceChannels[strip.source];
-        const uint32_t right = strip.kind == Strip::Kind::Stereo ? strip.right : strip.left;
-        if (strip.left >= channels || right >= channels) {
-            throw std::invalid_argument("a strip uses channel " + std::to_string(std::max(strip.left, right) + 1) +
-                                        ", but the input has only " + std::to_string(channels));
+    } else {
+        for (; i < frames; ++i) {
+            out[2 * i]     += left[i * stride] * gl;
+            out[2 * i + 1] += right[i * stride] * gr;
         }
-        if (strip.mute) { continue; }
-        const StripGains gains = stripGains(strip);
-        routes_.push_back({ strip.source, strip.left, right, gains.left, gains.right });
     }
 }
 
-void Mixer::process(const float* const* inputs, float* out, uint32_t frames) const noexcept
+void Mixer::process(const float* const* inputs, float* out, uint32_t frames) noexcept
 {
+    const Table& table = latest();
     bool first = true;
-    for (const Route& route : routes_) {
-        const float* in = inputs[route.source];
-        if (in == nullptr) { continue; }
-        const size_t stride = sourceChannels_[route.source];
-        const float* left = in + route.sourceLeft;
-        const float* right = in + route.sourceRight;
-        if (first) {
-            // Assign rather than add to zero: x * 1 keeps every bit of x.
-            for (uint32_t i = 0; i < frames; ++i) {
-                out[2 * i]     = left[i * stride] * route.gainLeft;
-                out[2 * i + 1] = right[i * stride] * route.gainRight;
-            }
+    for (uint32_t slot = 0; slot < kMaxStrips; ++slot) {
+        const Target& target = table.slots[slot];
+        Live& live = live_[slot];
+        if (!live.routed) {
+            // Silent so far: start only for a strip that is to be heard, and
+            // from nothing.
+            if (!target.used || (target.gainLeft == 0.0f && target.gainRight == 0.0f)) { continue; }
+            live = Live{};
+            live.routed = true;
+            live.source = target.source;
+            live.left = target.left;
+            live.right = target.right;
+        }
+
+        // Channels that changed are faded out first; the slot is then free
+        // and picks the new channels up from nothing in a later block.
+        const bool same = target.used && target.source == live.source && target.left == live.left &&
+                          target.right == live.right;
+        const float wantLeft = same ? target.gainLeft : 0.0f;
+        const float wantRight = same ? target.gainRight : 0.0f;
+        if (wantLeft != live.toLeft || wantRight != live.toRight) {
+            live.fromLeft = live.gainLeft;
+            live.fromRight = live.gainRight;
+            live.toLeft = wantLeft;
+            live.toRight = wantRight;
+            live.done = 0;
+            live.length = rampFrames_;
+            if (rampFrames_ == 0) { live.gainLeft = wantLeft; live.gainRight = wantRight; }
+        }
+
+        const float* in = inputs[live.source];
+        if (in != nullptr) {
+            mixSlot(live, in, out, frames, first);
             first = false;
         } else {
-            for (uint32_t i = 0; i < frames; ++i) {
-                out[2 * i]     += left[i * stride] * route.gainLeft;
-                out[2 * i + 1] += right[i * stride] * route.gainRight;
-            }
+            // Sitting out: the ramp still moves on with time.
+            live.done = std::min(live.length, live.done + frames);
+            live.gainLeft = rampGain(live.fromLeft, live.toLeft, live.done, live.length);
+            live.gainRight = rampGain(live.fromRight, live.toRight, live.done, live.length);
         }
+        // Faded out completely: leave the mix, so that it adds nothing at all,
+        // not even zeros, to the strips that are left.
+        if (live.done >= live.length && live.gainLeft == 0.0f && live.gainRight == 0.0f) { live.routed = false; }
     }
     if (first) { std::memset(out, 0, static_cast<size_t>(frames) * 2 * sizeof(float)); }
 }

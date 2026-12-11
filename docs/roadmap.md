@@ -1,8 +1,8 @@
-# Roadmap: stages 0–4 — skeleton, loopback driver, engine, several devices, monitoring
+# Roadmap: stages 0–5 — skeleton, loopback driver, engine, several devices, monitoring, the app
 
-Last updated **December 2026**. Details stages 0–4 from the [design, §7](design.md#7-roadmap) and records what was built and measured. Estimates are guidelines, not commitments.
+Last updated **December 2026**. Details stages 0–5 from the [design, §7](design.md#7-roadmap) and records what was built and measured. Estimates are guidelines, not commitments.
 
-**Where things stand:** stages 0–4 are done, except for the checks that need hardware or a person (listed at the end of each stage). Our virtual input exists in the system, and a command-line engine captures several input devices at once — each on its own clock and at its own sample rate — mixes any of their channels into stereo, feeds the virtual input and plays a separate monitor mix on headphones or speakers. Next is stage 5: the app.
+**Where things stand:** stages 0–4 are done, except for the checks that need hardware or a person (listed at the end of each stage). Our virtual input exists in the system, and a command-line engine captures several input devices at once — each on its own clock and at its own sample rate — mixes any of their channels into stereo, feeds the virtual input and plays a separate monitor mix on headphones or speakers. Stage 5 has begun: a first SwiftUI app drives that engine, and strips can be changed while audio runs. Presets, the in-app driver installer, surviving device disconnects and a multi-rate driver remain.
 
 ## Development requirements
 
@@ -20,17 +20,22 @@ Driver/                 C11 AudioServerPlugIn → AudioMixer.driver
   Sources/plugin.c      the whole driver, one file
   Info.plist.in         filled in from Shared/Identity.h by the Makefile
 Shared/
-  Identity.h            names, UIDs, bundle IDs, driver version — in one place
+  Identity.h            the driver's names, UIDs, bundle ID and version — in one place
   TestSignal.h          test signal whose samples say which channel and frame they are
-Engine/                 C++ engine (stages 2–4)
+Engine/                 C++ engine (stages 2–5)
   Sources/              FrameFifo, Mixer, Resampler, DriftController, EngineCore, StereoOut,
                         LoopProbe — no Core Audio; Hal, Session — the HAL side
+  Bridge/               the engine as a small C interface, and the module map Swift imports it by
   Tests/                engine tests, no hardware needed
 Tools/
   hal-harness/          loads the driver with a fake host, no sudo
   probe/                checks the installed driver end to end
   mixer/                the engine as a command-line tool
-App/                    (stage 5) SwiftUI app
+App/                    SwiftUI app (stage 5): built by the Makefile with swiftc, or by Xcode
+  Sources/              model, engine wrapper, views, preview samples
+  AudioMixer.xcodeproj  the same app as an Xcode project, for editing with live previews
+  AudioMixer.xcconfig   the app's name, bundle ID and version, and its Xcode settings
+  Info.plist, AudioMixer.entitlements
 scripts/
   install-driver-dev.sh, uninstall-driver-dev.sh
   test-e2e.sh           routing, resampling and monitoring test through the installed driver
@@ -43,11 +48,11 @@ Makefile
 - **Make + clang** for the driver, the engine and the tools. None of them has dependencies; an Xcode project would be overkill and reads poorly in diffs.
 - Flags: `-std=c11` (driver, C tools) or `-std=c++20` (engine), `-Wall -Wextra -Werror -O2`, universal (`-arch arm64 -arch x86_64`), `-mmacosx-version-min=14.0`.
 - Targets: `make` (everything), `make test` (`test-driver` + `test-engine`), `make test-e2e`, `make install-driver`, `make uninstall-driver`, `make clean`. `make test-engine SANITIZE=thread` builds and runs the engine tests under a sanitizer; `make test-engine-long` adds two simulated hours of drifting clocks.
-- **How to build the app** (Xcode project, XcodeGen or SwiftPM) is decided when the SwiftUI app starts in stage 5. Stage 2 turned out not to need Swift.
+- **The app** is built by `make app` with `swiftc`, like everything else. `App/AudioMixer.xcodeproj` builds the same sources in Xcode, for SwiftUI previews and the debugger; `make xcode` checks that it still builds.
 
 ### Identifiers
 
-All names live in `Shared/Identity.h` and are not repeated anywhere else. Working values until a name is chosen:
+The driver's names live in `Shared/Identity.h`, the app's in `App/AudioMixer.xcconfig` (read by both Xcode and the Makefile); none is repeated anywhere else. Working values until a name is chosen:
 
 | | Value |
 |---|---|
@@ -360,6 +365,82 @@ So a recorded block is handed over when it is complete (its end is one safety of
 - Headphones on Bluetooth as the monitor: expect a loop of 150 ms or more, all of it the headphones'.
 - By ear: the monitor mix while talking in a call; a microphone with `mon=off`.
 
-## After stage 4
+## Stage 5. The app — first part (December 2026)
 
-Stage 5 from the [design](design.md#7-roadmap): the app — SwiftUI interface, presets, the driver installer, devices coming and going while running, and a driver that follows the session's rate.
+**Goal:** a first working macOS app that drives the engine: choose input devices, build strips, set levels while listening, watch meters, pick where to monitor. Not yet the whole of stage 5; what remains is listed at the end.
+
+### What was built
+
+- **Live control in the engine.** A strip's gain, pan or balance, mute, its Send and Monitor levels and on/off, its channels, and the set of strips itself can all change while audio runs. Each bus's `Mixer` has 64 strip slots. The app's thread fills a spare copy of the whole table and swaps it in; the audio thread takes the newest copy at its next block. Neither side waits for the other, locks or allocates (a triple buffer of fixed tables).
+- **Ramps instead of steps.** Every change reaches its new gains in a straight line over 10 ms (480 frames at 48 kHz, scaled to each bus's rate), so nothing clicks. A strip that is muted, switched off or removed fades out and then leaves the mix entirely; a new strip fades in; a strip whose channels change fades out on the old ones and in on the new ones, never playing both. When a ramp ends the gains are exactly the values asked for, so a stereo strip at unity is bit for bit again.
+- **`Session`** — `addStrip`, `setStrip`, `removeStrip`, by strip id, reaching both buses. Devices still cannot change while running: another set of inputs or another monitor device means a new session.
+- **A C interface for the app** (`Engine/Bridge/AudioMixerEngine.h`): list devices, the driver's state, build a session from inputs, strips and a monitor device, start and stop it, change strips, read meters (input channels, both mixes), per-input status (running, gaps, skips, learned and HAL drift, latency) and the session's problem. Plain C, so Swift imports it through a module map with no C++ interoperability settings; under 300 lines that only translate types and turn exceptions into messages.
+- **The app** (`App/`), SwiftUI, macOS 14+, universal. Built by `make app` (part of `make`) with `swiftc` directly: the engine and the bridge go into a static library, the Swift sources are compiled once per architecture against it, then `lipo`, the bundle, `Info.plist` filled in from `App/AudioMixer.xcconfig`, and an ad-hoc signature with the hardened runtime and the audio-input entitlement. No third-party tools.
+  - Input devices in a sidebar, each added with one click; "Audio Mixer Out" itself is never offered as an input.
+  - Per input: a level meter for every channel, its strips, and while running how it keeps up with each bus (learned drift, latency, gaps and skips).
+  - Per strip: mono or stereo, channel pickers, gain, pan (mono) or balance (stereo), mute, and Send and Monitor each with on/off and a level. Changes go to the running engine as they are made.
+  - The two buses at the bottom: Send to "Audio Mixer Out" and Monitor with a device picker, each with stereo meters.
+  - Start and stop in the toolbar. Microphone permission is asked for at the first start, not at launch; when it is refused, the app says so and opens the right page of System Settings.
+  - Warnings: the driver missing, or a different build from the one this app was made with; the session's problem text when a device goes away or changes its rate, with Start Again.
+  - Settings are kept by device UID (design §6); the built-in microphone starts out of the monitor mix, where it would feed back through the built-in speakers.
+  - For development: `--args -ShowTestDevices YES` offers a test tone as an input and the driver's hidden sink as a silent monitor; `--args -SnapshotPath FILE.png` keeps a picture of the window in a file.
+- **An Xcode project** (`App/AudioMixer.xcodeproj`) for working on the app with SwiftUI previews and the debugger. It builds the same files as `make app` — the Swift sources, the engine and the bridge, all in one target — from folders Xcode follows by itself, so a new source file needs no change to the project. Name, bundle ID, version, signing and compiler settings are in `App/AudioMixer.xcconfig`, which the Makefile reads too, so the two builds cannot drift apart; `App/Info.plist` uses Xcode's `$(SETTING)` placeholders, filled in the same way by both.
+  - Previews of the whole window (mixing, empty, driver missing, a device gone), an input, a strip and the meters. They run on made-up devices and levels (`PreviewSamples.swift`, `MixerModel.preview`) and never touch Core Audio. All of it is under `#if DEBUG`, so the app `make` builds has none of it.
+  - The shared scheme has two arguments to switch on: `-ShowTestDevices YES`, and `-PreviewData YES`, which opens the Debug app on the previews' made-up mix.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| Engine tests (`make test-engine`), no hardware | 441 checks pass (32 new); also under ThreadSanitizer and AddressSanitizer + UBSan |
+| A gain change on a steady signal | Falls in a straight line over exactly 480 frames, never by more than one 480th of the change per frame, then holds exactly the new gain |
+| Back to 0 dB; a strip added live; channels changed live | Bit-exact again once the ramp is over |
+| Mute, then a unity strip on another input carrying negative zero and other edge values | Faded out, then left out of the mix entirely: the other strip's bits pass untouched |
+| Pan centre → hard left on a mono strip | Ends at exactly full level on the left and nothing on the right |
+| Channels changed in place | The old channels fade to silence first, then the new ones fade in; the two are never heard together, and nothing jumps |
+| 1500 random changes of gain, balance and mute, one every 32 frames — far more often than a ramp lasts | The level never moves faster than one ramp allows |
+| Refused changes (a channel or input that does not exist, a strip id beyond the last) | Refused with a message; the mix is unchanged |
+| A control thread changing four strips as fast as it can while the master thread renders 60 000 blocks of random size | Every frame finite and in bounds; no data race under ThreadSanitizer; once the changes stop, the remaining unity strip is bit-exact frame for frame |
+| Existing tests and tools | Unchanged results; `mixer` builds and behaves as before |
+| **Through the C interface on the real HAL**, a 44.1 kHz test tone, the monitor on the hidden sink so nothing is heard | Each change shows in both buses' meters to 0.01 dB: −20 dB, mute (silence), unmute, Send off (Send silent, Monitor unchanged), Monitor −12 dB (exactly 12 dB under Send), balance hard left (right silent), strip removed (both silent), a mono strip added on channel 2 hard right. No gap, no skip. Bad channel and bad id refused with a message |
+| The same, recorded from "Audio Mixer Out" by `probe --tone` | 0.00 dB before, **−20.00 dB** after the live change; pitch exact, residual −118 / −128 dB both times |
+| Through the C interface with the **MacBook Air microphone** | Room sound on the meters; every change above shows in both buses the same way; no gap, no skip |
+| **The app driven by hand** with the MacBook Air microphone, the monitor set to None so nothing could be heard | The microphone added from the sidebar, Start, the microphone prompt answered with Allow: "Mixing into Audio Mixer Out", the input meter and both Send meters following the room, Send at 48 kHz with a 256-frame buffer, learned drift +5…+6 ppm, 14.0 ms. Gain moved live to −21.6 dB: the input meter unchanged, the Send meters about 25 dB lower on the −60…0 dB scale (room sound, so read by eye). Mute: the Send meters empty while the input meter kept moving. Unmuted and back to 0 dB: the Send meters back where they were. No gap or skip shown at any point. Stop |
+| The Xcode project (`make xcode`, Debug, previews compiled in) | Builds with no warnings; all engine sources, the bridge and the Swift files are compiled, the module map is not copied into the bundle; `Info.plist` and the entitlements match `make app`'s; signed ad hoc — without the hardened runtime, which Xcode drops from ad-hoc signatures (with a team set it stays; `make app` always has it). Opened with `-PreviewData YES`, the window shows the previews' made-up mix: two inputs with their strips, channel meters, drift and latency, both buses' meters. `make app` still builds, with none of the preview code |
+| The app builds universal (`make app`), launches, lists the devices | Window checked from its own snapshot: input devices in the sidebar (the microphone, the Loopback device, the test tone with `-ShowTestDevices`), "Audio Mixer Out" left out, the "out of date" warning — true here, the installed driver is an older build — and the Send/Monitor bar |
+
+The window snapshot found one real bug before anyone saw it: a banner's text asked for its full height at any width, so SwiftUI computed a window over 2000 points tall and pushed the banner and the bottom bar out of sight. Fixed.
+
+### Not checked
+
+- **The rest of the app by hand**: the start, gain and mute above were driven in the app; pan, the Send and Monitor levels, mono/stereo, the channel pickers, Add Strip and the monitor device picker were not operated in the app (the same engine calls were checked through the C interface). The microphone-denied banner was not seen.
+- **Listening.** Every check is a measurement; nobody has heard a ramp, a fade or the monitor mix.
+- **An HX Stomp** (none was connected): eight channels on screen, a stereo strip from 1/2 next to the microphone, and the monitor on the HX's own headphones.
+- **Device changes while the app runs**: the problem banner is wired to `Session::problem()`, which the CLI showed earlier, but no device was unplugged during an app session.
+- The build on the CI runner's Xcode (the code was built with Xcode 26 here), including the new `make xcode` step.
+- **The previews in Xcode's canvas.** They compile, and the same made-up model was looked at in the running app; Xcode itself was not opened.
+
+### Limits
+
+- **Devices are fixed while running.** Adding or removing an input or changing the monitor device restarts the session: a moment of silence in the call.
+- **A device that goes away stops the session**, as before; the app says why and offers to start again.
+- **Settings are not saved** between launches yet.
+- **Meters show peaks per input channel and per bus**, not per strip.
+- The app is a window; closing it quits and stops mixing.
+
+## Rest of stage 5
+
+From the [design](design.md#7-roadmap), still to do:
+
+- **Presets on disk**: the whole setup saved by device UID and restored at launch; the HX Stomp preset (1–2 as one stereo strip).
+- **The driver installer inside the app** (design §5): the driver shipped in the bundle, one password, signature check, atomic swap, `coreaudiod` restart at a moment the user chooses.
+- **Devices coming and going while running**: the other devices carry on; a device that returns is picked up again, starting muted.
+- **A multi-rate driver**: 44.1 / 48 / 88.2 / 96 kHz and the configuration change that goes with it.
+- **An app's sound, or the whole system's, as an input** (a non-goal in the first design; wanted after all). A new kind of input next to devices, so a microphone and, say, a music player or a browser can be mixed into the call, with no Loopback and no change to the driver. macOS 14.2 and later can capture the sound of chosen processes, or of everything, through Core Audio process taps.
+  - Its own permission, "System Audio Recording", asked for at the first start that needs it, like the microphone's, with its own usage text in `Info.plist`.
+  - Our own app is always left out of a tap, so the Monitor bus never comes back in as an input.
+  - For calls, one app is the right choice; "the whole system" must leave out the call app too (Zoom and the like), or the other side hears itself. The input picker says so.
+  - A tap runs on its own clock and rate like any device, so the per-input resampler and drift controller follow it as they follow a USB device; to be measured like stage 3 (no growing latency, no drop or repeat).
+  - The app's minimum stays macOS 14.0; app and system sound are offered from 14.2 on.
+  - Until then the same can be done with a Loopback device added as an ordinary input (not yet tried in the app).
+- Smaller things: running from the menu bar with no window, strip meters, monitor level, and how app updates reach users (design §9).

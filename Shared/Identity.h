@@ -19,6 +19,9 @@
 
 #define AM_MANUFACTURER         "Audio Mixer"
 
+// The app's own name, bundle ID and version are in App/AudioMixer.xcconfig,
+// which both Xcode and the Makefile read.
+
 // Visible virtual input: what Zoom, OBS and DAWs select.
 #define AM_OUT_NAME             "Audio Mixer Out"
 #define AM_OUT_UID              "AudioMixerOut_UID"

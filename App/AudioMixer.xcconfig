@@ -1,0 +1,44 @@
+// AudioMixer.xcconfig — the app's build settings, for Xcode and the Makefile.
+//
+// The first block is the app's identity, and this is the only place it is
+// written down: the Makefile reads these values too (keep each on one line in
+// the form  NAME = value) and fills them into Info.plist the way Xcode does.
+// The driver's names and UIDs live in Shared/Identity.h.
+
+PRODUCT_NAME = AudioMixer
+APP_DISPLAY_NAME = Audio Mixer
+PRODUCT_BUNDLE_IDENTIFIER = io.github.joeyave.audiomixer
+// Independent of the driver's version (docs/design.md, §5).
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 0.1.0
+// Must match MIN_MACOS in the Makefile, which checks it.
+MACOSX_DEPLOYMENT_TARGET = 14.0
+
+// Below: settings for Xcode only. `make app` passes the same things to
+// swiftc and clang++ itself.
+
+SDKROOT = macosx
+SUPPORTED_PLATFORMS = macosx
+
+INFOPLIST_FILE = Info.plist
+GENERATE_INFOPLIST_FILE = NO
+CODE_SIGN_ENTITLEMENTS = AudioMixer.entitlements
+// Ad-hoc ("Sign to Run Locally"). Xcode leaves the hardened runtime out of
+// an ad-hoc signature and keeps it once a team is set here (DEVELOPMENT_TEAM
+// and CODE_SIGN_STYLE = Automatic); `make app` always signs with it.
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+ENABLE_HARDENED_RUNTIME = YES
+
+SWIFT_VERSION = 6.0
+// The engine's C interface, imported into Swift as module AudioMixerEngine.
+SWIFT_INCLUDE_PATHS = $(SRCROOT)/../Engine/Bridge
+
+CLANG_CXX_LANGUAGE_STANDARD = c++20
+HEADER_SEARCH_PATHS = $(SRCROOT)/../Shared $(SRCROOT)/../Engine/Sources $(SRCROOT)/../Engine/Bridge
+WARNING_CFLAGS = -Wall -Wextra
+GCC_TREAT_WARNINGS_AS_ERRORS = YES
+
+// SwiftUI previews. They live under #if DEBUG with made-up data, so a
+// release build has none of them and they never start the audio engine.
+ENABLE_DEBUG_DYLIB = YES

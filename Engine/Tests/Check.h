@@ -21,3 +21,5 @@ extern int gFailures;
 void runClockTests(bool longRuns);
 // MonitorTests.cpp: the two buses, the input that is the monitor device, the loop.
 void runMonitorTests();
+// LiveTests.cpp: changing strips while audio runs.
+void runLiveTests();

@@ -1,0 +1,5 @@
+// Lets Swift `import AudioMixerEngine`; see AudioMixerEngine.h.
+module AudioMixerEngine {
+    header "AudioMixerEngine.h"
+    export *
+}

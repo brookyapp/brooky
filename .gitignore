@@ -12,3 +12,6 @@
 
 # IDE
 .idea/
+
+# Xcode per-user state
+xcuserdata/

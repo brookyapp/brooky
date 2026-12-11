@@ -66,7 +66,7 @@ void testStripBuses()
         forSend.push_back(stripFor(strip, Bus::Send));
         forMonitor.push_back(stripFor(strip, Bus::Monitor));
     }
-    const Mixer send({ 4 }, forSend), monitor({ 4 }, forMonitor);
+    Mixer send({ 4 }, forSend), monitor({ 4 }, forMonitor);
     const uint32_t frames = 64;
     const std::vector<float> in = coded(100, frames, 4);
     const float* inputs[1] = { in.data() };

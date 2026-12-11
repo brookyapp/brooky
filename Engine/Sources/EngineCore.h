@@ -55,6 +55,9 @@ struct EngineConfig {
     std::vector<SourceConfig>   sources;
     std::vector<Strip>          strips;
     uint32_t                    slack = 128;    // extra cushion for jitter, in session-rate frames
+    // How long a change of a strip takes to come into effect, in seconds;
+    // see Mixer. Short enough to feel immediate, long enough not to click.
+    double                      rampSeconds = 0.010;
 };
 
 struct SourceStats {
@@ -93,6 +96,13 @@ public:
 
     // Master thread, realtime. Fills `frames` interleaved stereo frames.
     void render(float* stereoOut, uint32_t frames, uint64_t nowNanos) noexcept;
+
+    // Changing strips while audio runs; see Mixer. One control thread at a
+    // time, never an audio thread. Slots are numbered as the config's strips
+    // were, from 0, up to Mixer::kMaxStrips. Throw std::invalid_argument.
+    void setStrip(uint32_t slot, const Strip& strip) { mixer_.setStrip(slot, strip); }
+    void clearStrip(uint32_t slot) { mixer_.clearStrip(slot); }
+    uint32_t rampFrames() const noexcept { return mixer_.rampFrames(); }
 
     // Any thread.
     SourceStats stats(uint32_t source) const noexcept;

@@ -106,6 +106,7 @@ Session::Session(const SessionConfig& config)
     if (config.measureLoop && config.monitor.empty()) {
         throw std::runtime_error("measuring the loop needs a monitor device to play the test sound");
     }
+    measureLoop_ = config.measureLoop;
 
     // The IO buffer size is per process: this does not change what other apps
     // get from the same devices.
@@ -183,7 +184,7 @@ Session::Session(const SessionConfig& config)
         engine.sources.push_back(source);
 
         std::vector<Strip> strips = wanted.strips;
-        if (strips.empty()) {
+        if (strips.empty() && wanted.defaultStrip) {
             Strip strip;
             if (input->channels >= 2) {
                 strip.kind = Strip::Kind::Stereo;
@@ -204,8 +205,11 @@ Session::Session(const SessionConfig& config)
         inputs_.push_back(std::move(input));
     }
 
-    for (const Strip& strip : strips_) {
-        Strip seen = stripFor(strip, Bus::Send);
+    if (strips_.size() > Mixer::kMaxStrips) {
+        throw std::runtime_error("a session has room for " + std::to_string(Mixer::kMaxStrips) + " strips");
+    }
+    for (const auto& strip : strips_) {
+        Strip seen = stripFor(*strip, Bus::Send);
         if (config.measureLoop) { seen.mute = true; }
         engine.strips.push_back(seen);
     }
@@ -278,7 +282,7 @@ void Session::setUpMonitor(const SessionConfig& config)
         }
         engine.sources.push_back(source);
     }
-    for (const Strip& strip : strips_) { engine.strips.push_back(stripFor(strip, Bus::Monitor)); }
+    for (const auto& strip : strips_) { engine.strips.push_back(stripFor(*strip, Bus::Monitor)); }
     try {
         monitorCore_ = std::make_unique<EngineCore>(engine);
     } catch (const std::invalid_argument& error) {
@@ -328,6 +332,62 @@ double Session::monitorLoopMs(uint32_t index) const noexcept
 }
 
 const DeviceInfo& Session::input(uint32_t index) const noexcept { return inputs_[index]->info; }
+
+std::vector<Strip> Session::strips() const
+{
+    std::vector<Strip> out;
+    for (const auto& strip : strips_) {
+        if (strip) { out.push_back(*strip); }
+    }
+    return out;
+}
+
+const Strip* Session::strip(uint32_t id) const noexcept
+{
+    return id < strips_.size() && strips_[id] ? &*strips_[id] : nullptr;
+}
+
+uint32_t Session::addStrip(const Strip& strip)
+{
+    uint32_t id = 0;
+    while (id < strips_.size() && strips_[id]) { ++id; }
+    if (id >= Mixer::kMaxStrips) {
+        throw std::runtime_error("there is room for " + std::to_string(Mixer::kMaxStrips) + " strips");
+    }
+    setStrip(id, strip);
+    return id;
+}
+
+void Session::setStrip(uint32_t id, const Strip& strip)
+{
+    if (id >= Mixer::kMaxStrips) { throw std::runtime_error("there is no strip " + std::to_string(id)); }
+    if (strip.source >= inputs_.size()) { throw std::runtime_error("a strip names an input the session does not have"); }
+    const Input& input = *inputs_[strip.source];
+    const uint32_t highest = std::max(strip.left, strip.kind == Strip::Kind::Stereo ? strip.right : strip.left);
+    if (highest >= input.channels) {
+        throw std::runtime_error("a strip uses channel " + std::to_string(highest + 1) + ", but \"" + input.info.name +
+                                 "\" has only " + std::to_string(input.channels));
+    }
+    Strip send = stripFor(strip, Bus::Send);
+    if (measureLoop_) { send.mute = true; }
+    try {
+        // Checked above, so neither bus refuses it and they stay alike.
+        core_->setStrip(id, send);
+        if (monitorCore_) { monitorCore_->setStrip(id, stripFor(strip, Bus::Monitor)); }
+    } catch (const std::invalid_argument& error) {
+        throw std::runtime_error(error.what());
+    }
+    if (id >= strips_.size()) { strips_.resize(id + 1); }
+    strips_[id] = strip;
+}
+
+void Session::removeStrip(uint32_t id)
+{
+    if (strip(id) == nullptr) { return; }
+    core_->clearStrip(id);
+    if (monitorCore_) { monitorCore_->clearStrip(id); }
+    strips_[id].reset();
+}
 
 uint32_t Session::inputBufferFrames(uint32_t index) const noexcept { return inputs_[index]->bufferFrames; }
 

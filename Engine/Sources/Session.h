@@ -12,11 +12,16 @@
 // delivers what was recorded and takes what is to be played. That input
 // reaches the headphones with no delay added by the engine: only the two IO
 // buffers that the HAL puts between recording and playing in any program.
+//
+// Strips can be added, changed and removed while the session runs; the
+// devices cannot: a different set of inputs or another monitor device needs
+// a new Session.
 
 #pragma once
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -40,8 +45,10 @@ struct InputConfig {
     double              testRate = 0.0;     // TestTone: nominal rate of the pretend device
     // Channels are those of this input; the strips' own `source` is ignored.
     // Empty: one stereo strip from channels 1/2, or a mono strip if the input
-    // has a single channel.
+    // has a single channel — unless defaultStrip is false; then none, and
+    // strips can be added later with Session::addStrip().
     std::vector<Strip>  strips;
+    bool                defaultStrip = true;
 };
 
 struct SessionConfig {
@@ -85,8 +92,25 @@ public:
     // id is kAudioObjectUnknown for a synthetic source.
     const DeviceInfo& input(uint32_t index) const noexcept;
     uint32_t inputBufferFrames(uint32_t index) const noexcept;
-    // Every strip, with `source` set to its input's index.
-    const std::vector<Strip>& strips() const noexcept { return strips_; }
+    // Every strip, with `source` set to its input's index, in the order of
+    // their ids. The strips given in the config have ids 0, 1, … in order.
+    std::vector<Strip> strips() const;
+    // Null for an id that has no strip.
+    const Strip* strip(uint32_t id) const noexcept;
+
+    // Changing strips while the session runs, or before it starts. Call from
+    // one control thread at a time, never from an audio thread. A change
+    // reaches both buses within one IO buffer and ramps in over 10 ms, so it
+    // does not click. `source` is the input's index. Throw std::runtime_error
+    // with a message meant for the user; nothing changes then.
+    //
+    // Adds a strip and returns its id.
+    uint32_t addStrip(const Strip& strip);
+    // Replaces the strip `id`: its gain, pan, mute, levels per bus, or its
+    // channels, which then fade over from the old ones to the new.
+    void setStrip(uint32_t id, const Strip& strip);
+    // Fades the strip out and frees its id.
+    void removeStrip(uint32_t id);
 
     // The Monitor bus. Everything below needs monitoring() to be true.
     bool monitoring() const noexcept { return monitorCore_ != nullptr; }
@@ -144,7 +168,8 @@ private:
     std::string                         driverVersion_;
     uint32_t                            sinkBuffer_ = 0;
     std::vector<std::unique_ptr<Input>> inputs_;
-    std::vector<Strip>                  strips_;
+    std::vector<std::optional<Strip>>   strips_;        // by id; empty where removed
+    bool                                measureLoop_ = false;
     std::unique_ptr<EngineCore>         core_;
     AudioDeviceIOProcID                 sinkProcID_ = nullptr;
     bool                                running_ = false;

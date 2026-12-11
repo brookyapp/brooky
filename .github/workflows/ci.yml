@@ -25,3 +25,5 @@ jobs:
         run: make test-engine SANITIZE=address,undefined
       - name: Ad-hoc sign
         run: make sign
+      - name: Build the app's Xcode project (Debug, with previews)
+        run: make xcode
