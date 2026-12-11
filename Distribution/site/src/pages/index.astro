@@ -1,0 +1,412 @@
+---
+import { getImage } from 'astro:assets';
+import Shot from '../components/Shot.astro';
+import { release, site, installCommand, brewCommand } from '../release';
+import { name, title, description, headline, lead, worksWith, steps, features, faq } from '../content';
+
+import appIcon from '../../../../App/Icon/AppIcon-1024.png';
+import og from '../assets/og.png';
+import mainDark from '../assets/shots/main-dark.png';
+import mainLight from '../assets/shots/main-light.png';
+import mixesDark from '../assets/shots/mixes-dark.png';
+import mixesLight from '../assets/shots/mixes-light.png';
+import pickerDark from '../assets/shots/picker-dark.png';
+import pickerLight from '../assets/shots/picker-light.png';
+import menubarDark from '../assets/shots/menubar-dark.png';
+import menubarLight from '../assets/shots/menubar-light.png';
+
+const [icon64, icon192, favicon, touchIcon, ogImage] = await Promise.all([
+  getImage({ src: appIcon, width: 128, format: 'webp' }),
+  getImage({ src: appIcon, width: 192, format: 'webp' }),
+  getImage({ src: appIcon, width: 64, format: 'png' }),
+  getImage({ src: appIcon, width: 180, format: 'png' }),
+  getImage({ src: og, format: 'png' }),
+]);
+const absolute = (path: string) => new URL(path, site).href;
+const download = `Download ${name}`;
+const requirements = `macOS ${release.minMacOS.replace(/\.0$/, '')} or later · Apple silicon and Intel`;
+
+// What search engines and AI assistants read about the app and its answers.
+const structuredData = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareApplication',
+    name,
+    description,
+    url: `${site}/`,
+    applicationCategory: 'MultimediaApplication',
+    applicationSubCategory: 'Audio mixer',
+    operatingSystem: `macOS ${release.minMacOS} or later`,
+    processorRequirements: 'Apple silicon or Intel',
+    softwareVersion: release.version,
+    downloadUrl: release.dmgUrl,
+    installUrl: `${site}/#install`,
+    image: absolute(touchIcon.src),
+    screenshot: absolute(ogImage.src),
+    offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+    featureList: features.map((f) => `${f.title}: ${f.text}`),
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: faq.map(({ q, a }) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: a } })),
+  },
+];
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{title}</title>
+  <meta name="description" content={description} />
+  <link rel="canonical" href={`${site}/`} />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#F3F1ED" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#121418" media="(prefers-color-scheme: dark)" />
+  <link rel="icon" type="image/png" href={favicon.src} />
+  <link rel="apple-touch-icon" href={touchIcon.src} />
+  <link rel="alternate" type="text/plain" title="About Brooky for language models" href="/llms.txt" />
+
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content={name} />
+  <meta property="og:title" content={title} />
+  <meta property="og:description" content={description} />
+  <meta property="og:url" content={`${site}/`} />
+  <meta property="og:image" content={absolute(ogImage.src)} />
+  <meta property="og:image:width" content={String(og.width)} />
+  <meta property="og:image:height" content={String(og.height)} />
+  <meta property="og:image:alt" content="The Brooky mixer window" />
+  <meta name="twitter:card" content="summary_large_image" />
+
+  {structuredData.map((data) => <script type="application/ld+json" set:html={JSON.stringify(data)} />)}
+</head>
+<body>
+  <header class="bar">
+    <a class="brand" href="/" aria-label="Brooky home">
+      <img src={icon64.src} width="32" height="32" alt="" />
+      <span>{name}</span>
+    </a>
+    <nav aria-label="Sections">
+      <a href="#features">Features</a>
+      <a href="#faq">FAQ</a>
+      <a href="#install">Install</a>
+    </nav>
+    <a class="button small" href={release.dmgUrl}>Download</a>
+  </header>
+
+  <main>
+    <section class="hero">
+      <p class="eyebrow"><span class="dot"></span>Free audio mixer for macOS</p>
+      <h1>{headline}</h1>
+      <p class="lead">{lead}</p>
+      <div class="cta">
+        <a class="button" href={release.dmgUrl}>
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16"><path d="M8 1v9m0 0L4.5 6.5M8 10l3.5-3.5M2 12.5V14h12v-1.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          {download}
+        </a>
+        <a class="link" href="#install">Terminal or Homebrew</a>
+      </div>
+      <p class="meta">Version {release.version} · {requirements} · Free</p>
+    </section>
+
+    <div class="showcase">
+      <Shot
+        class="window"
+        dark={mainDark}
+        light={mainLight}
+        alt="The Brooky window: strips for a guitar, a vocal and a room microphone, each sent to the call and to headphones, and the Call and Ears mixes with their faders and meters."
+        widths={[640, 960, 1280, 1800]}
+        sizes="(min-width: 1000px) 920px, 94vw"
+        eager
+      />
+    </div>
+
+    <p class="works">
+      <span>Works with</span>
+      {worksWith.map((app, i) => <span class={i === worksWith.length - 1 ? 'any' : 'app'}>{app}</span>)}
+    </p>
+
+    <section class="steps" aria-labelledby="how">
+      <h2 id="how" class="visually-hidden">How it works</h2>
+      <ol>
+        {steps.map((step, i) => (
+          <li>
+            <span class="number">{i + 1}</span>
+            <h3>{step.title}</h3>
+            <p>{step.text}</p>
+          </li>
+        ))}
+      </ol>
+    </section>
+
+    <section id="features" class="rows" aria-label="Features">
+      <article class="row">
+        <div class="copy">
+          <p class="kicker call">Call <span>and</span> <span class="ears">Ears</span></p>
+          <h2>The call hears one mix. You hear another.</h2>
+          <p>Every input has two levels: one into the call, one into your headphones. Keep your own voice out of your ears, or turn the backing track up only for yourself, while the call gets a clean balance.</p>
+        </div>
+        <Shot class="panel narrow" dark={mixesDark} light={mixesLight}
+          alt="The Mixes panel: Call goes to Brooky Out for Zoom and OBS, Ears goes to headphones, each with its own fader and meters."
+          widths={[320, 640]} sizes="(min-width: 860px) 300px, 70vw" />
+      </article>
+
+      <article class="row flip">
+        <div class="copy">
+          <p class="kicker">Apps and the whole Mac</p>
+          <h2>Bring the sound of any app into the call.</h2>
+          <p>Add a browser, a music player or a video as an input, or everything the Mac plays: then call apps and Brooky itself are left out, so the call never hears itself. Needs macOS 14.2 or later.</p>
+        </div>
+        <Shot class="panel faded" dark={pickerDark} light={pickerLight}
+          alt="The input picker: devices such as a USB audio interface and the MacBook microphone, and apps such as Safari, plus Whole Mac."
+          widths={[340, 680]} sizes="(min-width: 860px) 400px, 90vw" />
+      </article>
+
+      <article class="row">
+        <div class="copy">
+          <p class="kicker">Menu bar</p>
+          <h2>Levels at hand during the call.</h2>
+          <p>A small mixer lives in the menu bar: every input with its call and headphone level and a mute button. The full window stays closed until you need it.</p>
+        </div>
+        <Shot class="panel" dark={menubarDark} light={menubarLight}
+          alt="The menu bar mixer: Guitar, Vocal and Room mic, each with a Call slider, an Ears slider and Mute."
+          widths={[360, 720]} sizes="(min-width: 860px) 360px, 80vw" />
+      </article>
+    </section>
+
+    <section class="grid" aria-labelledby="more">
+      <h2 id="more">Made for a live call</h2>
+      <ul>
+        {features.map((f) => (
+          <li>
+            <h3>{f.title}</h3>
+            <p>{f.text}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
+
+    <section class="free">
+      <img src={icon192.src} width="96" height="96" alt="" loading="lazy" />
+      <h2>Free. No account, no sign-up.</h2>
+      <p>Download Brooky and use it. It updates itself when a new version is out.</p>
+      <a class="button" href={release.dmgUrl}>{download} {release.version}</a>
+      <p class="meta">{requirements}</p>
+    </section>
+
+    <section id="install" class="install" aria-labelledby="install-title">
+      <h2 id="install-title">Install</h2>
+      <div class="ways">
+        <div class="way">
+          <h3>Download</h3>
+          <ol>
+            <li>Open the <a href={release.dmgUrl}>downloaded file</a> and drag Brooky into Applications.</li>
+            <li>The first time, macOS stops it: this early version is not notarized yet. Open <b>System Settings › Privacy &amp; Security</b> and click <b>Open Anyway</b>.</li>
+            <li>Let Brooky install its audio device. It asks for your administrator password once.</li>
+          </ol>
+        </div>
+        <div class="way">
+          <h3>Terminal</h3>
+          <p>Downloads Brooky, checks it and puts it in Applications, without the first-start step.</p>
+          <pre><code>{installCommand}</code></pre>
+        </div>
+        <div class="way">
+          <h3>Homebrew</h3>
+          <p>The same, with <a href="https://brew.sh">Homebrew</a>.</p>
+          <pre><code>{brewCommand}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">Questions</h2>
+      {faq.map(({ q, a }) => (
+        <details>
+          <summary><h3>{q}</h3></summary>
+          <p>{a}</p>
+        </details>
+      ))}
+    </section>
+  </main>
+
+  <footer>
+    <span>{name} {release.version}</span>
+    <a href="https://github.com/brookyapp/homebrew-tap/releases">Releases</a>
+    <a href="/llms.txt">llms.txt</a>
+  </footer>
+</body>
+</html>
+
+<style is:global>
+  :root {
+    --bg: #F3F1ED; --raised: #FFFFFF; --sunken: #ECE8E1; --line: #DFDAD2;
+    --text: #1D1A16; --secondary: #56504A; --tertiary: #6E675F;
+    --call: #C2560A; --on-call: #FFFFFF; --ears: #0A7EA0; --meter: #22B866;
+    --shadow: 0 30px 80px -30px rgb(60 40 20 / 0.35), 0 0 0 1px rgb(0 0 0 / 0.06);
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0E1013; --raised: #1A1D22; --sunken: #15181C; --line: #262A31;
+      --text: #E9ECF1; --secondary: #AAB2BF; --tertiary: #8B93A0;
+      --call: #FF8A3D; --on-call: #121418; --ears: #38C8E8; --meter: #2FD27A;
+      --shadow: 0 40px 100px -30px rgb(0 0 0 / 0.8), 0 0 0 1px rgb(255 255 255 / 0.07);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 80px; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 17px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  h1, h2, h3 { letter-spacing: -0.022em; line-height: 1.1; margin: 0; }
+  p { margin: 0; }
+  a { color: var(--call); }
+  a:focus-visible, summary:focus-visible { outline: 3px solid var(--ears); outline-offset: 3px; border-radius: 6px; }
+  img { display: block; max-width: 100%; height: auto; }
+  b { font-weight: 600; }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  .button {
+    display: inline-flex; align-items: center; gap: 10px;
+    padding: 14px 26px; border-radius: 12px;
+    background: var(--call); color: var(--on-call);
+    font-weight: 650; font-size: 17px; text-decoration: none;
+    box-shadow: 0 8px 24px -10px var(--call);
+    transition: filter 0.15s, transform 0.15s;
+  }
+  .button:hover { filter: brightness(1.08); transform: translateY(-1px); }
+  .button.small { padding: 8px 16px; font-size: 15px; border-radius: 9px; box-shadow: none; }
+  .meta { color: var(--tertiary); font-size: 14px; }
+
+  /* Header */
+  .bar {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; gap: 24px;
+    max-width: 1120px; margin: 0 auto; padding: 14px 24px;
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+    backdrop-filter: saturate(1.6) blur(14px); -webkit-backdrop-filter: saturate(1.6) blur(14px);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-weight: 700; font-size: 19px; }
+  .bar nav { display: flex; gap: 22px; margin-left: auto; }
+  .bar nav a { color: var(--secondary); text-decoration: none; font-size: 15px; }
+  .bar nav a:hover { color: var(--text); }
+  @media (max-width: 620px) { .bar nav { display: none; } .bar .button { margin-left: auto; } }
+
+  main { overflow-x: clip; }
+
+  /* Hero */
+  .hero { max-width: 860px; margin: 0 auto; padding: 72px 24px 48px; text-align: center; }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 6px 14px; border-radius: 99px; border: 1px solid var(--line); background: var(--raised);
+    color: var(--secondary); font-size: 14px; font-weight: 500;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--meter); box-shadow: 0 0 0 3px color-mix(in srgb, var(--meter) 25%, transparent); }
+  h1 { font-size: clamp(38px, 6.4vw, 68px); font-weight: 750; margin: 22px 0 20px; text-wrap: balance; }
+  .lead { font-size: clamp(18px, 2.1vw, 21px); color: var(--secondary); max-width: 680px; margin: 0 auto; text-wrap: pretty; }
+  .cta { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 14px 26px; margin: 34px 0 14px; }
+  .link { color: var(--secondary); font-weight: 500; text-decoration: none; border-bottom: 1px solid var(--line); }
+  .link:hover { color: var(--text); }
+
+  /* The main window, lit from behind in the colours of the two mixes */
+  .showcase { position: relative; max-width: 968px; margin: 8px auto 0; padding: 0 24px; }
+  .showcase::before {
+    content: ""; position: absolute; inset: 8% 4% -4%; z-index: -1; filter: blur(70px); opacity: 0.38;
+    background: radial-gradient(closest-side at 30% 50%, var(--call), transparent), radial-gradient(closest-side at 75% 50%, var(--ears), transparent);
+  }
+  .window img { border-radius: 14px; box-shadow: var(--shadow); }
+
+  .works {
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 22px;
+    max-width: 900px; margin: 44px auto 0; padding: 0 24px;
+    color: var(--tertiary); font-size: 15px;
+  }
+  .works span:first-child { color: var(--tertiary); }
+  .works .app { color: var(--text); font-weight: 600; }
+
+  /* How it works */
+  .steps { max-width: 1020px; margin: 88px auto 0; padding: 0 24px; }
+  .steps ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+  .steps li { padding: 26px; border-radius: 16px; background: var(--raised); border: 1px solid var(--line); }
+  .number {
+    display: inline-grid; place-items: center; width: 30px; height: 30px; margin-bottom: 16px;
+    border-radius: 50%; background: var(--sunken); color: var(--call); font-weight: 700; font-size: 15px;
+  }
+  .steps h3 { font-size: 19px; margin-bottom: 8px; }
+  .steps p { color: var(--secondary); font-size: 16px; }
+  @media (max-width: 760px) { .steps ol { grid-template-columns: 1fr; } }
+
+  /* Feature rows */
+  .rows { max-width: 1020px; margin: 110px auto 0; padding: 0 24px; display: grid; gap: 110px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 64px; }
+  .row.flip .copy { order: 2; }
+  .copy h2 { font-size: clamp(28px, 3.6vw, 40px); margin: 10px 0 16px; text-wrap: balance; }
+  .copy p:last-child { color: var(--secondary); font-size: 18px; text-wrap: pretty; }
+  .kicker { font-size: 14px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ears); }
+  .kicker.call { color: var(--call); }
+  .kicker span { color: var(--tertiary); }
+  .kicker .ears { color: var(--ears); }
+  .panel { justify-self: center; }
+  .panel img { border-radius: 14px; box-shadow: var(--shadow); max-height: 560px; width: auto; }
+  .panel.faded img { -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); box-shadow: none; }
+  @media (max-width: 860px) {
+    .row { grid-template-columns: 1fr; gap: 32px; }
+    .row.flip .copy { order: 0; }
+    .panel img { max-height: 460px; }
+  }
+
+  /* Feature grid */
+  .grid { max-width: 1020px; margin: 120px auto 0; padding: 0 24px; }
+  .grid > h2 { font-size: clamp(28px, 3.6vw, 40px); text-align: center; margin-bottom: 36px; }
+  .grid ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; }
+  .grid li { background: var(--raised); padding: 26px 26px 28px; }
+  .grid h3 { font-size: 18px; margin-bottom: 8px; }
+  .grid p { color: var(--secondary); font-size: 16px; }
+  @media (max-width: 860px) { .grid ul { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 560px) { .grid ul { grid-template-columns: 1fr; } }
+
+  /* Free */
+  .free { max-width: 720px; margin: 120px auto 0; padding: 0 24px; text-align: center; display: grid; justify-items: center; gap: 14px; }
+  .free img { margin-bottom: 6px; filter: drop-shadow(0 12px 24px rgb(0 0 0 / 0.25)); }
+  .free h2 { font-size: clamp(30px, 4vw, 44px); }
+  .free > p:not(.meta) { color: var(--secondary); font-size: 18px; margin-bottom: 10px; }
+
+  /* Install */
+  .install, .faq { max-width: 1020px; margin: 120px auto 0; padding: 0 24px; }
+  .install > h2, .faq > h2 { font-size: clamp(28px, 3.6vw, 40px); margin-bottom: 28px; }
+  .ways { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .ways .way:first-child { grid-column: 1 / -1; }
+  .ways .way:first-child ol { grid-template-columns: repeat(3, 1fr); gap: 24px; }
+  .way { padding: 24px; border-radius: 16px; background: var(--raised); border: 1px solid var(--line); min-width: 0; }
+  .way h3 { font-size: 18px; margin-bottom: 12px; }
+  .way p, .way li { color: var(--secondary); font-size: 15px; }
+  .way ol { margin: 0; padding-left: 20px; display: grid; gap: 8px; }
+  .way b { color: var(--text); }
+  pre { margin: 14px 0 0; padding: 12px 14px; border-radius: 10px; background: var(--sunken); border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+  code { font: 13.5px/1.5 ui-monospace, "SF Mono", Menlo, monospace; color: var(--text); }
+  @media (max-width: 860px) { .ways, .ways .way:first-child ol { grid-template-columns: 1fr; } .ways .way:first-child ol { gap: 8px; } }
+
+  /* FAQ */
+  .faq { max-width: 780px; }
+  details { border-bottom: 1px solid var(--line); }
+  summary { list-style: none; cursor: pointer; padding: 20px 36px 20px 0; position: relative; }
+  summary::-webkit-details-marker { display: none; }
+  summary::after {
+    content: ""; position: absolute; right: 6px; top: 50%; width: 10px; height: 10px; margin-top: -7px;
+    border-right: 2px solid var(--tertiary); border-bottom: 2px solid var(--tertiary); transform: rotate(45deg); transition: transform 0.2s;
+  }
+  details[open] summary::after { transform: rotate(-135deg); margin-top: -2px; }
+  summary h3 { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.35; }
+  details p { color: var(--secondary); padding: 0 36px 22px 0; }
+
+  footer {
+    display: flex; flex-wrap: wrap; gap: 10px 24px; justify-content: center;
+    max-width: 1020px; margin: 110px auto 0; padding: 28px 24px 40px;
+    border-top: 1px solid var(--line); color: var(--tertiary); font-size: 14px;
+  }
+  footer a { color: var(--tertiary); }
+</style>

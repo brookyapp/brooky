@@ -1,0 +1,16 @@
+{
+  "name": "brooky-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "astro": "^7.5.1"
+  },
+  "devDependencies": {
+    "sharp": "^0.35.6"
+  }
+}

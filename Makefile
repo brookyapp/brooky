@@ -19,6 +19,8 @@
 #   make xcode             build the app from App/Brooky.xcodeproj instead (Debug, needs Xcode)
 #   make update-key        make the key that signs updates (once, kept in your keychain)
 #   make release           build/release: the zip and dmg of this version, and the appcast
+#   make site              build build/site: the site of this version, to look at (needs npm)
+#   make site-shots        take the pictures of the app the site shows (needs Xcode)
 #   make dist              build/dist: the site and the Homebrew tap of this version
 #   make publish           publish them, and the release vVERSION (needs gh)
 
@@ -147,7 +149,7 @@ ENGINE_TESTS := $(BUILD)/engine-tests-sanitized
 ENGINE_TEST_FLAGS := $(filter-out $(ARCH_FLAGS),$(CXXFLAGS)) -fsanitize=$(SANITIZE) -fno-sanitize-recover=all
 endif
 
-.PHONY: all test driver test-driver test-engine test-engine-long mixer probe test-e2e signing-cert sign install-driver uninstall-driver app run-app dmg xcode dist \
+.PHONY: all test driver test-driver test-engine test-engine-long mixer probe test-e2e signing-cert sign install-driver uninstall-driver app run-app dmg xcode site site-shots dist \
         update-key release publish clean FORCE
 
 all: driver $(HARNESS) $(PROBE) $(MIXER) app
@@ -342,13 +344,34 @@ FILL = sed -e 's|@VERSION@|$(APP_VERSION)|g' -e 's|@MIN_MACOS@|$(MIN_MACOS)|g' \
            -e "s|@ZIP_SHA256@|$$(shasum -a 256 $(RELEASE_ZIP) | cut -d' ' -f1)|g" \
            -e "s|@DMG_SHA256@|$$(shasum -a 256 $(RELEASE_DMG) | cut -d' ' -f1)|g"
 
-dist:
+# The site is an Astro project in Distribution/site (README there): it is
+# built with this version's number and download address. npm ci installs the
+# versions in its package-lock.json.
+SITE_SRC  := Distribution/site
+SITE_ENV  := BROOKY_VERSION=$(APP_VERSION) BROOKY_MIN_MACOS=$(MIN_MACOS) \
+             BROOKY_DMG_URL=$(DOWNLOADS)/$(notdir $(RELEASE_DMG))
+SITE_DEPS := $(SITE_SRC)/node_modules/.package-lock.json
+
+$(SITE_DEPS): $(SITE_SRC)/package-lock.json
+	cd $(SITE_SRC) && npm ci --no-audit --no-fund
+
+site: $(SITE_DEPS)
+	cd $(SITE_SRC) && $(SITE_ENV) npx astro build --silent --outDir $(abspath $(BUILD))/site
+	@echo "Built $(BUILD)/site. To look at it: cd $(SITE_SRC) && npx astro preview --outDir $(abspath $(BUILD))/site"
+
+# The pictures in Distribution/site/src/assets: the Debug app on the
+# previews' made-up mix, in dark and light. Take them again when the app's
+# look changes, and commit them.
+site-shots: xcode $(SITE_DEPS)
+	scripts/site-shots.sh $(BUILD)/xcode/Build/Products/Debug/Brooky.app $(BUILD)/shots
+	cd $(SITE_SRC) && node scripts/crop-shots.mjs $(abspath $(BUILD))/shots
+
+dist: $(SITE_DEPS)
 	@test -f $(RELEASE)/appcast.xml || { echo "Run make release first." >&2; exit 1; }
 	rm -rf $(DIST)
-	mkdir -p $(DIST)/site $(DIST)/tap/Casks
-	$(FILL) Distribution/site/index.html > $(DIST)/site/index.html
+	cd $(SITE_SRC) && $(SITE_ENV) npx astro build --silent --outDir $(abspath $(DIST))/site
+	mkdir -p $(DIST)/tap/Casks
 	$(FILL) Distribution/site/install.sh > $(DIST)/site/install.sh
-	sips -Z 256 App/Icon/AppIcon-1024.png --out $(DIST)/site/icon.png >/dev/null
 	cp $(RELEASE)/appcast.xml $(DIST)/site/
 	@# Served as they are, without GitHub Pages' Jekyll.
 	touch $(DIST)/site/.nojekyll
