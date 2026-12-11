@@ -59,6 +59,7 @@ APP_ICON     := $(APP)/Contents/Resources/AppIcon.icns
 # The driver ships inside the app, which installs it (docs/design.md, §5).
 APP_DRIVER   := $(APP)/Contents/Library/Audio/$(DRIVER_NAME).driver
 DMG          := $(BUILD)/$(APP_EXECUTABLE)-$(APP_VERSION).dmg
+LSREGISTER   := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 ARCH_FLAGS := $(foreach a,$(ARCHS),-arch $(a))
 CFLAGS := -std=c11 -Wall -Wextra -Werror -O2 -g \
@@ -192,6 +193,10 @@ $(APP_SIGNED): $(APP_BIN) $(APP_PLIST) $(APP_ICON) $(APP_DRIVER)/Contents/Info.p
 	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime --timestamp=none \
 	    --entitlements App/Brooky.entitlements $(APP)
 	codesign --verify --strict $(APP)
+	@# A new date on the bundle and a fresh registration make Finder and the
+	@# Dock show its current icon instead of one they cached earlier.
+	touch $(APP)
+	$(LSREGISTER) -f $(APP)
 
 app: $(APP_SIGNED)
 

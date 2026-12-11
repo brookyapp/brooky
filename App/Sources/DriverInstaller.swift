@@ -19,9 +19,12 @@ enum DriverInstaller {
 
     /// The driver inside this app, or nil in a build without one (Xcode's).
     static var bundledDriver: URL? {
-        let folder = Bundle.main.bundleURL.appending(path: "Contents/Library/Audio")
+        let folder = Bundle.main.bundleURL.appending(path: "Contents/Library/Audio", directoryHint: .isDirectory)
         let found = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        return found.first { $0.pathExtension == "driver" }
+        return found.first {
+            $0.pathExtension == "driver"
+                && FileManager.default.fileExists(atPath: $0.appending(path: "Contents/Info.plist").path)
+        }
     }
 
     static var canInstall: Bool { bundledDriver != nil }
@@ -43,10 +46,10 @@ enum DriverInstaller {
     /// Core Audio: every app's sound stops for about a second. Returns false
     /// when the user cancelled the password prompt.
     static func install() async throws -> Bool {
-        guard let driver = bundledDriver, let id = Bundle(url: driver)?.bundleIdentifier else {
-            throw Failure.noDriverInside
-        }
-        return try await runAsAdministrator(installScript(driver: driver, id: id),
+        guard let driver = bundledDriver else { throw Failure.noDriverInside }
+        // The signature is checked against the ID this app was built with,
+        // not one read from the bundle, which is only as trusted as the disk.
+        return try await runAsAdministrator(installScript(driver: driver, id: Engine.driverBundleID),
                                             prompt: "Brooky wants to install its audio device, “Brooky Out”.")
     }
 
