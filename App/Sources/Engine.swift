@@ -170,7 +170,16 @@ final class EngineSession {
         return am_session_input_stats(handle, UInt32(input), bus.raw, &stats) ? stats : nil
     }
 
-    /// Nil while all is well.
+    /// Whether an input's device, or the monitor device, is still there; a
+    /// lost one is silent while the rest goes on.
+    func inputPresent(_ input: Int) -> Bool { am_session_input_present(handle, UInt32(input)) }
+    var monitorPresent: Bool { am_session_monitor_present(handle) }
+    /// Attaches to a device that came back; false if the session has to be
+    /// rebuilt for it.
+    func reopenInput(_ input: Int) -> Bool { am_session_reopen_input(handle, UInt32(input)) }
+    func reopenMonitor() -> Bool { am_session_reopen_monitor(handle) }
+
+    /// Nil while the session can go on.
     var problem: String? {
         var buffer = [CChar](repeating: 0, count: 1024)
         let length = am_session_problem(handle, &buffer, buffer.count)

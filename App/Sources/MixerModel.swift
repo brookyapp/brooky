@@ -97,6 +97,14 @@ final class MixerModel {
     @ObservationIgnored private var session: EngineSession?
     @ObservationIgnored private var sessionInputs: [String] = []      // input UIDs, in session order
     @ObservationIgnored private var sessionMonitor: String?
+    /// Inputs whose device came back and that wait, muted, for their sound
+    /// to flow again; then they fade in.
+    @ObservationIgnored private var rejoining: Set<String> = []
+    /// Failed tries to attach again to a device that is back, by input UID;
+    /// "monitor" for the monitor device.
+    @ObservationIgnored private var reopenTries: [String: Int] = [:]
+    /// When the session was last built anew because a device went away.
+    @ObservationIgnored private var lastRebuild: ContinuousClock.Instant?
     /// Strip settings as the engine has them, by the strip's id in the app.
     @ObservationIgnored private var applied: [UUID: (engineID: UInt32, input: Int, strip: StripSettings)] = [:]
     /// The bus levels the engine's strips were given.
@@ -289,7 +297,8 @@ final class MixerModel {
     func refreshDevices() {
         // The private devices behind app inputs are Brooky's own business.
         let now = Engine.devices().filter { !$0.uid.hasPrefix(Self.capturePrefix) }
-        if now != devices { devices = now }
+        let changed = now != devices
+        if changed { devices = now }
         if #available(macOS 14.2, *) {
             for capture in captures.values { (capture as? AppCapture)?.update() }
         }
@@ -298,6 +307,8 @@ final class MixerModel {
         let access = MicrophoneAccess.current
         if access != microphone { microphone = access }
         watchListeners()
+        // A device that was missing when mixing started may be here now.
+        if changed { reconcile() }
     }
 
     func add(_ device: AudioDevice) {
@@ -396,21 +407,32 @@ final class MixerModel {
             }
         }
 
+        // Mix what is there; a device that is missing joins when it turns up.
+        let present = inputs.filter(isConnected)
+        guard !present.isEmpty else {
+            error = inputs.count == 1 ? "“\(inputs[0].name)” is not connected."
+                : "None of the inputs is connected."
+            return
+        }
+        let monitor = monitorUID.flatMap { uid in outputDevices.contains { $0.uid == uid } ? uid : nil }
+
         do {
             var strips: [am_strip] = []
             var ids: [UUID: (engineID: UInt32, input: Int, strip: StripSettings)] = [:]
-            for (index, input) in inputs.enumerated() {
+            for (index, input) in present.enumerated() {
                 for strip in input.strips {
                     ids[strip.id] = (UInt32(strips.count), index, strip)
                     strips.append(strip.engineStrip(input: index, sendLevelDb: sendLevelDb,
                                                     monitorLevelDb: monitorLevelDb))
                 }
             }
-            let made = try EngineSession(inputs: inputs.map(engineInput), strips: strips, monitorUID: monitorUID)
+            let made = try EngineSession(inputs: present.map(engineInput), strips: strips, monitorUID: monitor)
             try made.start()
             session = made
-            sessionInputs = inputs.map(\.uid)
-            sessionMonitor = monitorUID
+            sessionInputs = present.map(\.uid)
+            sessionMonitor = monitor
+            rejoining = []
+            reopenTries = [:]
             applied = ids
             appliedLevels = (sendLevelDb, monitorLevelDb)
             sendBus = BusInfo(rate: made.rate(.send), bufferFrames: made.bufferFrames(.send))
@@ -456,7 +478,14 @@ final class MixerModel {
             stop()
             return
         }
-        if inputs.map(\.uid) != sessionInputs || monitorUID != sessionMonitor {
+        // An input or monitor device that went away stays in the session,
+        // silent, until it is back; one that was missing at the start
+        // joins by building the session anew.
+        let wantedInputs = inputs.filter { isConnected($0) || sessionInputs.contains($0.uid) }.map(\.uid)
+        let wantedMonitor = monitorUID.flatMap { uid in
+            uid == sessionMonitor || outputDevices.contains { $0.uid == uid } ? uid : nil
+        }
+        if wantedInputs != sessionInputs || wantedMonitor != sessionMonitor {
             // Another set of devices: the engine cannot change those while it
             // runs, so build the session anew. A moment of silence.
             stop(byUser: false)
@@ -467,11 +496,13 @@ final class MixerModel {
         let levelsChanged = appliedLevels != (sendLevelDb, monitorLevelDb)
         appliedLevels = (sendLevelDb, monitorLevelDb)
         do {
-            for (index, input) in inputs.enumerated() {
+            for input in inputs {
+                guard let index = sessionInputs.firstIndex(of: input.uid) else { continue }
                 for strip in input.strips {
                     present.insert(strip.id)
-                    let engineStrip = strip.engineStrip(input: index, sendLevelDb: sendLevelDb,
+                    var engineStrip = strip.engineStrip(input: index, sendLevelDb: sendLevelDb,
                                                         monitorLevelDb: monitorLevelDb)
+                    if rejoining.contains(input.uid) { engineStrip.mute = true }
                     if let known = applied[strip.id] {
                         guard known.strip != strip || levelsChanged else { continue }
                         try session.setStrip(known.engineID, engineStrip)
@@ -629,19 +660,75 @@ final class MixerModel {
     private func readStatus() {
         guard let session else { return }
         if let problem = session.problem {
-            // A device went away or changed its rate: this session cannot go
-            // on. Say why, and leave starting again to the user.
+            // This session cannot go on: the driver went away, or the device
+            // that is both an input and the headphones did. Build it anew
+            // without what is missing; if that keeps happening, say why and
+            // leave starting again to the user.
+            let recent = lastRebuild.map { $0.duration(to: .now) < .seconds(5) } ?? false
             stop(byUser: false)
-            self.problem = problem
             refreshDevices()
+            if recent {
+                self.problem = problem
+            } else {
+                lastRebuild = .now
+                Task { await start() }
+            }
             return
         }
+        followLostDevices(session)
         var now: [String: InputStatus] = [:]
         for (index, uid) in sessionInputs.enumerated() {
             now[uid] = InputStatus(send: session.stats(index, bus: .send),
                                    monitor: session.monitoring ? session.stats(index, bus: .monitor) : nil)
         }
         if now != status { status = now }
+    }
+
+    /// An input or monitor device that went away is silent while the rest
+    /// goes on. Once it is listed again, attach to it again; an input fades
+    /// in when its sound flows. If it came back different (another sample
+    /// rate), build the session anew, which takes a moment of silence.
+    private func followLostDevices(_ session: EngineSession) {
+        var rebuild = false
+        for (index, uid) in sessionInputs.enumerated() {
+            if rejoining.contains(uid), session.stats(index, bus: .send)?.running ?? true {
+                rejoining.remove(uid)
+                applyStrips(of: uid, index: index, session)
+            }
+            guard !session.inputPresent(index),
+                  let input = inputs.first(where: { $0.uid == uid }), isConnected(input) else { continue }
+            if session.reopenInput(index) {
+                reopenTries[uid] = nil
+                rejoining.insert(uid)
+                applyStrips(of: uid, index: index, session)
+            } else {
+                reopenTries[uid, default: 0] += 1
+                if reopenTries[uid, default: 0] >= 3 { rebuild = true }
+            }
+        }
+        if let uid = sessionMonitor, !session.monitorPresent, outputDevices.contains(where: { $0.uid == uid }) {
+            if session.reopenMonitor() {
+                reopenTries["monitor"] = nil
+            } else {
+                reopenTries["monitor", default: 0] += 1
+                if reopenTries["monitor", default: 0] >= 3 { rebuild = true }
+            }
+        }
+        if rebuild {
+            stop(byUser: false)
+            Task { await start() }
+        }
+    }
+
+    /// Gives the engine an input's strips again: muted while it rejoins.
+    private func applyStrips(of uid: String, index: Int, _ session: EngineSession) {
+        guard let input = inputs.first(where: { $0.uid == uid }) else { return }
+        for strip in input.strips {
+            guard let known = applied[strip.id] else { continue }
+            var engineStrip = strip.engineStrip(input: index, sendLevelDb: sendLevelDb, monitorLevelDb: monitorLevelDb)
+            if rejoining.contains(uid) { engineStrip.mute = true }
+            try? session.setStrip(known.engineID, engineStrip)
+        }
     }
 
     func dismissProblem() { problem = nil }

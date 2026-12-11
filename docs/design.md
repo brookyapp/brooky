@@ -280,7 +280,7 @@ Restarting `coreaudiod` interrupts all audio on the Mac for about a second, whic
 
 Removing the driver is one menu item ("Remove audio device") using the same mechanism.
 
-**The app.** Replacing the `.app` bundle is all an app update is; settings live in the user's Library and are untouched. For now a new version is a new DMG; how updates reach the user automatically is still open (§9).
+**The app.** Replacing the `.app` bundle is all an app update is; settings live in the user's Library and are untouched. It updates itself with Sparkle (§9): Brooky › Check for Updates…, or by itself once the user agrees. A new app may carry a newer driver; the app then offers to update the driver as above.
 
 For development the same holds already: `make install-driver` replaces an installed driver in place.
 
@@ -342,4 +342,4 @@ Stages 0–4 and the parts of stage 5 done so far are detailed in the [roadmap](
 ## 9. Open questions
 
 - **Apple Developer Program ($99/year)** — needed for Developer ID signing and notarization of releases. Not needed for development: an ad-hoc signed driver loads locally (see §5).
-- **How app updates reach users.** Sparkle is the usual answer for apps outside the Mac App Store: checks a feed, verifies a signature, replaces the app. It would be the project's first third-party dependency (MIT-licensed, used as a library, not copied). Alternatives: a Homebrew cask, or only a "new version available" link to the release page.
+- **How app updates reach users** — decided: Sparkle 2 (MIT-licensed, the project's first third-party dependency, downloaded by the Makefile and checked against GitHub's digest, not kept in the repository). Each GitHub release holds the app as a zip, a DMG for first installs, and `appcast.xml`; the app reads the appcast of the latest release. Updates are signed with an EdDSA key that stays in the maintainer's keychain, and the app accepts only updates signed with it. Until there is a Developer ID the app is ad-hoc signed, and an ad-hoc signature has no team, so the app turns library validation off to load Sparkle; a Developer ID build turns it back on. Also until then, macOS may ask again for microphone and System Audio Recording permission after an update, since it recognises an ad-hoc signed app by its exact build.

@@ -559,11 +559,45 @@ Three directions were drawn first as mockups (a dark studio console, a light "on
 - The app being captured is still heard on its own output; there is no "only through Brooky" (muted tap) yet.
 - macOS 14.2 and later; earlier versions show only devices.
 
+## Stage 5. The app — fifth part: devices coming and going, and updates (December 2026)
+
+**Goal:** a device unplugged in the middle of a call must not stop the call; and the app updates itself.
+
+### What was built
+
+- **A device that goes away no longer ends the session** (`Session.cpp`). An input that is unplugged, or changes its sample rate, falls silent and the rest goes on. Its engine source runs dry as any source can, so nothing new was needed on the audio threads. A monitor device that goes away stops only the headphone mix. Only the driver going away, or a device that is both an input and the headphones, still ends the session.
+- **Picking it up again**: `Session::reopenInput()` / `reopenMonitor()` attach to the device again under the same UID while everything else keeps running, provided it came back with the same rate and channels. The app tries every half second once the device is listed again. An input comes back muted and fades in (over the usual 10 ms ramp) once its sound flows, so it does not start with a click. A device that came back different, after three failed tries, gets a rebuilt session: a moment of silence.
+- **Starting without a device**: Start mixes the inputs that are there; one that is missing joins when it turns up (the session is rebuilt then). The headphone mix likewise waits for its device.
+- If the session does end (driver gone), the app rebuilds it once without what is missing; only if that fails within five seconds does it stop and say why.
+- **Updates with Sparkle 2.10.1** (design §9). `make app` downloads it, checks the digest, embeds the framework without its XPC services (only sandboxed apps use them) and signs it like the app. Brooky › Check for Updates…; Sparkle offers automatic checks from the second launch. `make update-key`, `make release` (zip, dmg, `appcast.xml` signed with the key) and `make publish` (a GitHub release). The app has an updater only when built with the key.
+- The input heading is now as wide as its strips: a long device name is cut short, with the full name in its tooltip, instead of leaving a gap after a single strip.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `make`, `make test`, `make xcode`, `make dmg` | Build with no warnings; 612 and 441 checks pass |
+| **An input device removed under a running session**, in a separate program: a private aggregate device made and destroyed, next to the coded test signal, with a monitor | The session went on (no problem reported); the test signal kept mixing with no gaps; the removed input counted one gap. Reopening while it was gone: refused. Made again under the same UID: reopened, its audio flowed again |
+| **The monitor device removed and made again**, the same way | The Monitor bus stopped while the Send bus went on; reopened, the Monitor bus played again |
+| Sparkle under the hardened runtime, ad-hoc signed | Refused to load (different team IDs) until library validation was turned off; loads with it off |
+| **A whole update**, with a test app built the same way (own bundle ID, a throwaway key, an appcast served from this Mac) | Version 1 found 2, downloaded, installed and relaunched as 2; the installed app's signature verifies |
+| An update signed with another key | Refused: "The update is improperly signed"; version 1 stayed |
+| `make release` with no key | Stops: "There is no update key yet" |
+
+### Not checked
+
+- Unplugging a real device while the Brooky app mixes, and the fade-in when it is back: the engine part was tried with made-up devices, the app's side was not run.
+- A real release: no key has been made and nothing has been published yet.
+
+### Limits
+
+- After an update macOS may ask again for microphone and System Audio Recording permission (ad-hoc signing, design §9).
+- The first install from the DMG still needs right-click › Open; updates after that do not.
+
 ## Rest of stage 5
 
 From the [design](design.md#7-roadmap), still to do:
 
 - **Presets**: named setups to switch between; the HX Stomp preset (1–2 as one stereo strip). The current setup is already saved.
-- **Devices coming and going while running**: the other devices carry on; a device that returns is picked up again, starting muted.
 - **A multi-rate driver**: 44.1 / 48 / 88.2 / 96 kHz and the configuration change that goes with it.
-- **Releases**: automatic updates (Sparkle and GitHub Releases, design §9), and Developer ID signing and notarization once there is an account.
+- **Developer ID signing and notarization** once there is an account; with it, library validation back on.

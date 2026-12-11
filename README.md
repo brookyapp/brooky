@@ -2,7 +2,7 @@
 
 An open-source audio mixer for macOS: several physical audio sources → channel selection and mixing → a virtual audio input for Zoom, OBS, DAWs and any other app.
 
-**Status: early development.** The virtual-device driver works (stage 1), and an engine mixes several input devices into it, each on its own clock and at its own sample rate, with a separate monitor mix on headphones or speakers (stages 2–4). The Brooky app drives the engine from a console window or a mixer in the menu bar, in light and dark: add devices, build strips, set levels with faders and knobs while listening, watch the meters (stage 5). Presets, an installer inside the app and surviving unplugged devices are still to come. See the [design](docs/design.md) and the [roadmap](docs/roadmap.md).
+**Status: early development.** The virtual-device driver works (stage 1), and an engine mixes several input devices into it, each on its own clock and at its own sample rate, with a separate monitor mix on headphones or speakers (stages 2–4). The Brooky app drives the engine from a console window or a mixer in the menu bar, in light and dark: add devices, build strips, set levels with faders and knobs while listening, watch the meters (stage 5). The app installs its driver, keeps mixing when a device is unplugged and picks it up when it is back, and updates itself from GitHub releases. Presets are still to come. See the [design](docs/design.md) and the [roadmap](docs/roadmap.md).
 
 ## Why
 
@@ -42,6 +42,18 @@ make test          # driver against a fake Core Audio host + engine tests; no in
 make dmg           # build/Brooky-VERSION.dmg: the app with the driver inside, to drag into Applications
 ```
 
+The first `make app` downloads [Sparkle](https://sparkle-project.org) 2.10.1 from its GitHub release into `build/` and checks it against GitHub's digest. Sparkle updates the app.
+
+Releasing, for the maintainer:
+
+```bash
+make update-key    # once: the key that signs updates goes into the login keychain, its public half into App/Brooky.xcconfig
+make release       # build/release: Brooky-VERSION.zip (the update), the dmg (a first install) and appcast.xml
+make publish       # a GitHub release vVERSION with those three files
+```
+
+Raise `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `App/Brooky.xcconfig` before each release. The app looks for `appcast.xml` in the latest release.
+
 The DMG is not signed with a Developer ID or notarized yet, so on another Mac it opens only after right-click › Open (or System Settings › Privacy & Security › Open Anyway).
 
 The app installs the driver itself (below). Without the app, installing the development driver needs an administrator password and briefly restarts Core Audio. Running it again later updates the installed driver in place.
@@ -70,7 +82,9 @@ Closing the window keeps mixing: the menu bar icon has a small mixer with the sa
 
 - The first Start with a device in the mix asks for microphone access; without it macOS gives the app only silence.
 - The built-in microphone starts out of the monitor mix, so that it does not feed back through the built-in speakers.
-- A banner says when the driver is missing or older than the app, and when a device went away and mixing had to stop.
+- A banner says when the driver is missing or older than the app.
+- A device that is unplugged while mixing falls silent and the rest goes on; when it is back it joins again by itself, fading in. A device missing at Start joins when it turns up. If it comes back at another sample rate, mixing restarts with a moment of silence.
+- Brooky › Check for Updates… looks for a newer version; from the second launch on Sparkle offers to look by itself. Builds without the update key (and the Xcode build) have no updater.
 - The setup is saved as you change it and restored at the next launch: the inputs and their strips, the mixes' levels, the headphone output, and whether it was mixing. Opened at login, Brooky stays in the menu bar and starts mixing again if it was, unless that would ask for a permission.
 
 For development, `open build/Brooky.app --args -ShowTestDevices YES` also offers a test tone as an input and the driver's hidden sink as a silent monitor, so the app can be tried without making a sound.

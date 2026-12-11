@@ -16,6 +16,9 @@
 #   make run-app           build it and open it
 #   make dmg               build build/Brooky-VERSION.dmg: the app to drag into Applications
 #   make xcode             build the app from App/Brooky.xcodeproj instead (Debug, needs Xcode)
+#   make update-key        make the key that signs updates (once, kept in your keychain)
+#   make release           build/release: the zip and dmg of this version, and the appcast
+#   make publish           put build/release on GitHub as release vVERSION (needs gh)
 
 ARCHS          ?= arm64 x86_64
 SIGN_IDENTITY  ?= -
@@ -39,6 +42,8 @@ APP_EXECUTABLE      := $(call setting,PRODUCT_NAME)
 APP_BUNDLE_ID       := $(call setting,PRODUCT_BUNDLE_IDENTIFIER)
 APP_VERSION         := $(call setting,MARKETING_VERSION)
 APP_BUILD_NUMBER    := $(call setting,CURRENT_PROJECT_VERSION)
+UPDATE_KEY          := $(call setting,SPARKLE_PUBLIC_KEY)
+FEED_URL            := $(call setting,SPARKLE_FEED_URL)
 ifneq ($(call setting,MACOSX_DEPLOYMENT_TARGET),$(MIN_MACOS))
 $(error MACOSX_DEPLOYMENT_TARGET in $(APP_CONFIG) is not MIN_MACOS ($(MIN_MACOS)))
 endif
@@ -60,6 +65,19 @@ APP_ICON     := $(APP)/Contents/Resources/AppIcon.icns
 APP_DRIVER   := $(APP)/Contents/Library/Audio/$(DRIVER_NAME).driver
 DMG          := $(BUILD)/$(APP_EXECUTABLE)-$(APP_VERSION).dmg
 LSREGISTER   := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+
+# Sparkle, which updates the app, from its release on GitHub, checked against
+# the digest GitHub publishes for it. Not kept in the repository.
+SPARKLE_VERSION := 2.10.1
+SPARKLE_SHA256  := 1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27
+SPARKLE_URL     := https://github.com/sparkle-project/Sparkle/releases/download/$(SPARKLE_VERSION)/Sparkle-$(SPARKLE_VERSION).tar.xz
+SPARKLE         := $(BUILD)/sparkle-$(SPARKLE_VERSION)
+SPARKLE_BIN     := $(SPARKLE)/Sparkle.framework/Versions/B/Sparkle
+APP_SPARKLE     := $(APP)/Contents/Frameworks/Sparkle.framework
+
+# Where releases are published; the app looks for updates at FEED_URL.
+GITHUB_REPO  := joeyave/macos-audio-mixer
+RELEASE      := $(BUILD)/release
 
 ARCH_FLAGS := $(foreach a,$(ARCHS),-arch $(a))
 CFLAGS := -std=c11 -Wall -Wextra -Werror -O2 -g \
@@ -84,8 +102,10 @@ BRIDGE         := Engine/Bridge
 ENGINE_LIB     := $(BUILD)/libengine.a
 ENGINE_OBJECTS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(ENGINE_SOURCES) $(BRIDGE)/BrookyEngine.cpp)
 APP_SOURCES    := $(wildcard App/Sources/*.swift)
-SWIFTFLAGS     := -O -wmo -swift-version 6 -parse-as-library -I $(BRIDGE) -module-cache-path $(BUILD)/module-cache
-APP_FRAMEWORKS := $(FRAMEWORKS) -framework AVFoundation -framework AppKit -framework SwiftUI -lc++
+SWIFTFLAGS     := -O -wmo -swift-version 6 -parse-as-library -I $(BRIDGE) -module-cache-path $(BUILD)/module-cache \
+                  -F $(SPARKLE)
+APP_FRAMEWORKS := $(FRAMEWORKS) -framework AVFoundation -framework AppKit -framework SwiftUI -lc++ \
+                  -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks
 
 # make test-engine SANITIZE=thread builds a separate, single-architecture binary.
 SANITIZE ?=
@@ -97,7 +117,8 @@ ENGINE_TESTS := $(BUILD)/engine-tests-sanitized
 ENGINE_TEST_FLAGS := $(filter-out $(ARCH_FLAGS),$(CXXFLAGS)) -fsanitize=$(SANITIZE) -fno-sanitize-recover=all
 endif
 
-.PHONY: all test driver test-driver test-engine test-engine-long mixer probe test-e2e sign install-driver uninstall-driver app run-app dmg xcode clean FORCE
+.PHONY: all test driver test-driver test-engine test-engine-long mixer probe test-e2e sign install-driver uninstall-driver app run-app dmg xcode \
+        update-key release publish clean FORCE
 
 all: driver $(HARNESS) $(PROBE) $(MIXER) app
 
@@ -152,7 +173,16 @@ $(ENGINE_LIB): $(ENGINE_OBJECTS)
 	rm -f $@
 	libtool -static -o $@ $^
 
-$(BUILD)/app-%/$(APP_EXECUTABLE): $(APP_SOURCES) $(ENGINE_LIB) $(BRIDGE)/BrookyEngine.h $(BRIDGE)/module.modulemap
+$(SPARKLE_BIN): | $(BUILD)
+	mkdir -p $(SPARKLE)
+	curl --fail --location --silent --show-error --output $(SPARKLE)/sparkle.tar.xz $(SPARKLE_URL)
+	echo "$(SPARKLE_SHA256)  $(SPARKLE)/sparkle.tar.xz" | shasum -a 256 -c -
+	tar -xJf $(SPARKLE)/sparkle.tar.xz -C $(SPARKLE)
+	rm $(SPARKLE)/sparkle.tar.xz
+	touch $@
+
+$(BUILD)/app-%/$(APP_EXECUTABLE): $(APP_SOURCES) $(ENGINE_LIB) $(BRIDGE)/BrookyEngine.h $(BRIDGE)/module.modulemap \
+                                  $(SPARKLE_BIN)
 	@mkdir -p $(dir $@)
 	swiftc $(SWIFTFLAGS) -target $*-apple-macos$(MIN_MACOS) -o $@ $(APP_SOURCES) $(ENGINE_LIB) $(APP_FRAMEWORKS)
 
@@ -168,7 +198,9 @@ $(APP_PLIST): App/Info.plist $(APP_CONFIG)
 	    -e 's|$$(APP_DISPLAY_NAME)|$(APP_NAME)|g' \
 	    -e 's|$$(MARKETING_VERSION)|$(APP_VERSION)|g' \
 	    -e 's|$$(CURRENT_PROJECT_VERSION)|$(APP_BUILD_NUMBER)|g' \
-	    -e 's|$$(MACOSX_DEPLOYMENT_TARGET)|$(MIN_MACOS)|g' $< > $@.tmp
+	    -e 's|$$(MACOSX_DEPLOYMENT_TARGET)|$(MIN_MACOS)|g' \
+	    -e 's|$$(SPARKLE_FEED_URL)|$(FEED_URL)|g' \
+	    -e 's|$$(SPARKLE_PUBLIC_KEY)|$(UPDATE_KEY)|g' $< > $@.tmp
 	@if grep -q '[$$](' $@.tmp; then echo "$@: a setting was left unfilled" >&2; exit 1; fi
 	mv $@.tmp $@
 	plutil -lint -s $@
@@ -189,9 +221,33 @@ $(APP_DRIVER)/Contents/Info.plist: $(DRIVER_SIGNED)
 	ditto $(DRIVER) $(APP_DRIVER)
 	touch $@
 
-$(APP_SIGNED): $(APP_BIN) $(APP_PLIST) $(APP_ICON) $(APP_DRIVER)/Contents/Info.plist App/Brooky.entitlements
+# Sparkle without its XPC services, which only a sandboxed app uses, signed
+# again the way the app is, innermost first.
+$(APP_SPARKLE)/Versions/B/Sparkle: $(SPARKLE_BIN)
+	rm -rf $(APP_SPARKLE)
+	@mkdir -p $(dir $(APP_SPARKLE))
+	ditto $(SPARKLE)/Sparkle.framework $(APP_SPARKLE)
+	rm -rf $(APP_SPARKLE)/XPCServices $(APP_SPARKLE)/Versions/B/XPCServices
+	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime --timestamp=none $(APP_SPARKLE)/Versions/B/Autoupdate
+	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime --timestamp=none $(APP_SPARKLE)/Versions/B/Updater.app
+	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime --timestamp=none $(APP_SPARKLE)
+	touch $@
+
+# Under the hardened runtime a process loads only frameworks signed by its own
+# team, and an ad-hoc signature has no team: an ad-hoc build may not load
+# Sparkle unless that check is off. A Developer ID build keeps it on.
+APP_ENTITLEMENTS := $(BUILD)/$(APP_EXECUTABLE).entitlements
+
+$(APP_ENTITLEMENTS): App/Brooky.entitlements FORCE | $(BUILD)
+	cp App/Brooky.entitlements $@.tmp
+	@if [ "$(SIGN_IDENTITY)" = "-" ]; then \
+	    /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' $@.tmp; fi
+	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
+
+$(APP_SIGNED): $(APP_BIN) $(APP_PLIST) $(APP_ICON) $(APP_DRIVER)/Contents/Info.plist $(APP_SPARKLE)/Versions/B/Sparkle \
+               $(APP_ENTITLEMENTS)
 	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime --timestamp=none \
-	    --entitlements App/Brooky.entitlements $(APP)
+	    --entitlements $(APP_ENTITLEMENTS) $(APP)
 	codesign --verify --strict $(APP)
 	@# A new date on the bundle and a fresh registration make Finder and the
 	@# Dock show its current icon instead of one they cached earlier.
@@ -215,6 +271,33 @@ $(DMG): $(APP_SIGNED)
 	hdiutil create -quiet -volname "$(APP_NAME)" -srcfolder $(BUILD)/dmg -fs HFS+ -format UDZO -ov $@
 	rm -rf $(BUILD)/dmg
 	hdiutil verify -quiet $@
+
+# Updates (docs/design.md, §9). The key that signs them is made once and
+# stays in the login keychain; its public half goes into App/Brooky.xcconfig,
+# and every build of the app carries it. Without it the app has no updater.
+update-key: $(SPARKLE_BIN)
+	$(SPARKLE)/bin/generate_keys
+	key=$$($(SPARKLE)/bin/generate_keys -p) && \
+	    sed -i '' "s|^SPARKLE_PUBLIC_KEY *=.*|SPARKLE_PUBLIC_KEY = $$key|" $(APP_CONFIG)
+	@echo "The public key is in $(APP_CONFIG) now: commit it."
+
+# The zip is what the app downloads to update itself, the dmg is for a first
+# install. Raise MARKETING_VERSION and CURRENT_PROJECT_VERSION before each one.
+release: $(DMG)
+	@test -n "$(UPDATE_KEY)" || { echo "There is no update key yet: run make update-key." >&2; exit 1; }
+	rm -rf $(RELEASE)
+	mkdir -p $(RELEASE)
+	ditto -c -k --sequesterRsrc --keepParent $(APP) $(RELEASE)/$(APP_EXECUTABLE)-$(APP_VERSION).zip
+	$(SPARKLE)/bin/generate_appcast \
+	    --download-url-prefix https://github.com/$(GITHUB_REPO)/releases/download/v$(APP_VERSION)/ \
+	    --link https://github.com/$(GITHUB_REPO)/releases $(RELEASE)
+	cp $(DMG) $(RELEASE)/
+	ls -l $(RELEASE)
+
+publish:
+	@test -f $(RELEASE)/appcast.xml || { echo "Run make release first." >&2; exit 1; }
+	gh release create v$(APP_VERSION) --repo $(GITHUB_REPO) --title "$(APP_NAME) $(APP_VERSION)" \
+	    --notes "$(APP_NAME) $(APP_VERSION)" $(RELEASE)/*.zip $(RELEASE)/*.dmg $(RELEASE)/appcast.xml
 
 # The same app from App/Brooky.xcodeproj, Debug, with the SwiftUI previews
 # compiled in: checks that the Xcode project still builds.

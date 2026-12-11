@@ -261,4 +261,29 @@ size_t am_session_problem(const am_session* session, char* text, size_t size)
     }
 }
 
+
+bool am_session_input_present(const am_session* session, uint32_t input)
+{
+    if (session == nullptr || input >= session->session->inputs()) { return false; }
+    try { return session->session->inputPresent(input); } catch (const std::exception&) { return false; }
+}
+
+bool am_session_monitor_present(const am_session* session)
+{
+    if (session == nullptr) { return false; }
+    try { return session->session->monitorPresent(); } catch (const std::exception&) { return false; }
+}
+
+bool am_session_reopen_input(am_session* session, uint32_t input)
+{
+    if (session == nullptr || input >= session->session->inputs()) { return false; }
+    try { return session->session->reopenInput(input); } catch (const std::exception&) { return false; }
+}
+
+bool am_session_reopen_monitor(am_session* session)
+{
+    if (session == nullptr) { return false; }
+    try { return session->session->reopenMonitor(); } catch (const std::exception&) { return false; }
+}
+
 }   // extern "C"

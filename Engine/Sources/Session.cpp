@@ -434,23 +434,102 @@ void Session::stop() noexcept
 std::string Session::problem() const
 {
     if (!isAlive(sink_.id)) { return "\"" AM_SINK_NAME "\" went away (the audio server restarted, or the driver was removed)"; }
-    for (const auto& input : inputs_) {
-        if (input->kind != InputConfig::Kind::Device) { continue; }
-        const DeviceInfo& info = input->info;
-        if (!isAlive(info.id)) { return "\"" + info.name + "\" went away (unplugged, or the audio server restarted)"; }
-        const double rate = nominalSampleRate(info.id);
-        if (rate != info.sampleRate) {
-            return "\"" + info.name + "\" changed its sample rate from " + rateText(info.sampleRate) + " to " + rateText(rate);
-        }
-    }
-    if (monitoring()) {
+    // That device is both an input and the Monitor bus's clock; it is not
+    // attached again on its own.
+    if (monitorInput_ != nullptr && !monitorPresent()) {
         if (!isAlive(monitor_.id)) { return "\"" + monitor_.name + "\" went away (unplugged, or the audio server restarted)"; }
-        const double rate = nominalSampleRate(monitor_.id);
-        if (rate != monitor_.sampleRate) {
-            return "\"" + monitor_.name + "\" changed its sample rate from " + rateText(monitor_.sampleRate) + " to " + rateText(rate);
-        }
+        return "\"" + monitor_.name + "\" changed its sample rate from " + rateText(monitor_.sampleRate) + " to " +
+               rateText(nominalSampleRate(monitor_.id));
     }
     return {};
+}
+
+bool Session::inputPresent(uint32_t index) const
+{
+    const Input& input = *inputs_[index];
+    if (input.kind != InputConfig::Kind::Device) { return true; }
+    return isAlive(input.info.id) && nominalSampleRate(input.info.id) == input.info.sampleRate;
+}
+
+bool Session::monitorPresent() const
+{
+    if (!monitoring()) { return true; }
+    return isAlive(monitor_.id) && nominalSampleRate(monitor_.id) == monitor_.sampleRate;
+}
+
+bool Session::reopenInput(uint32_t index)
+{
+    Input& input = *inputs_[index];
+    if (input.kind != InputConfig::Kind::Device || &input == monitorInput_) { return false; }
+    const std::optional<DeviceInfo> found = deviceForUID(input.info.uid);
+    if (!found || !isAlive(found->id) || found->inputChannels != input.channels ||
+        found->sampleRate != input.info.sampleRate || !streamsAreFloat32(found->id, kAudioObjectPropertyScopeInput)) {
+        return false;
+    }
+    // The old device's callback no longer runs; let go of it.
+    if (input.procID != nullptr) {
+        if (input.started) { AudioDeviceStop(input.info.id, input.procID); }
+        AudioDeviceDestroyIOProcID(input.info.id, input.procID);
+        input.procID = nullptr;
+        input.started = false;
+    }
+    input.info = *found;
+    input.rateScalar.store(0.0, std::memory_order_relaxed);
+    const double ratio = input.info.sampleRate / sink_.sampleRate;
+    const uint32_t asked = static_cast<uint32_t>(std::lround(sinkBuffer_ * ratio));
+    const uint32_t frames = setBufferFrameSize(input.info.id, std::max<uint32_t>(asked, 1));
+    if (frames != 0) { input.bufferFrames = frames; }
+    if (AudioDeviceCreateIOProcID(input.info.id, captureProc, &input, &input.procID) != noErr) {
+        input.procID = nullptr;
+        return false;
+    }
+    // The engine picks it up as it does any source that ran dry: it sits out
+    // until its cushion is back, then plays again.
+    if (running_) {
+        if (AudioDeviceStart(input.info.id, input.procID) != noErr) {
+            AudioDeviceDestroyIOProcID(input.info.id, input.procID);
+            input.procID = nullptr;
+            return false;
+        }
+        input.started = true;
+    }
+    return true;
+}
+
+bool Session::reopenMonitor()
+{
+    if (!monitoring() || monitorInput_ != nullptr) { return false; }
+    const std::optional<DeviceInfo> found = deviceForUID(monitor_.uid);
+    if (!found || !isAlive(found->id) || found->sampleRate != monitor_.sampleRate || found->outputChannels == 0 ||
+        !streamsAreFloat32(found->id, kAudioObjectPropertyScopeOutput)) {
+        return false;
+    }
+    const std::pair<uint32_t, uint32_t> channels = stereoChannels(*found);
+    if (monitorProcID_ != nullptr) {
+        if (monitorStarted_) { AudioDeviceStop(monitor_.id, monitorProcID_); }
+        AudioDeviceDestroyIOProcID(monitor_.id, monitorProcID_);
+        monitorProcID_ = nullptr;
+        monitorStarted_ = false;
+    }
+    monitor_ = *found;
+    monitorLeft_ = channels.first;
+    monitorRight_ = channels.second;
+    monitorRateScalar_.store(0.0, std::memory_order_relaxed);
+    const uint32_t frames = setBufferFrameSize(monitor_.id, std::max<uint32_t>(monitorBuffer_, 1));
+    if (frames != 0) { monitorBuffer_ = frames; }
+    if (AudioDeviceCreateIOProcID(monitor_.id, monitorProc, this, &monitorProcID_) != noErr) {
+        monitorProcID_ = nullptr;
+        return false;
+    }
+    if (running_) {
+        if (AudioDeviceStart(monitor_.id, monitorProcID_) != noErr) {
+            AudioDeviceDestroyIOProcID(monitor_.id, monitorProcID_);
+            monitorProcID_ = nullptr;
+            return false;
+        }
+        monitorStarted_ = true;
+    }
+    return true;
 }
 
 double Session::halDriftPPM(uint32_t index, Bus bus) const noexcept

@@ -27,41 +27,57 @@ struct InputGroup: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
+    /// As wide as the strips below: a long name is cut short (and shown
+    /// whole in its tooltip) rather than leaving a gap after the strips.
+    private var width: CGFloat {
+        let count = CGFloat(max(input.strips.count, 1))
+        return count * StripView.width + (count - 1) * 6
+    }
+
     private var header: some View {
-        HStack(spacing: 8) {
-            HealthDot(input: input)
-            if let capture = input.capture, let icon = capture.icon {
-                Image(nsImage: icon)
-                    .resizable()
-                    .renderingMode(capture == .system ? .template : .original)
-                    .foregroundStyle(Palette.secondary)
-                    .frame(width: 16, height: 16)
-                    .accessibilityHidden(true)
-            }
-            Text(input.name)
-                .font(.console(15))
-                .lineLimit(1)
-            Text(details)
-                .font(.system(size: 11))
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                HealthDot(input: input)
+                if let capture = input.capture, let icon = capture.icon {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .renderingMode(capture == .system ? .template : .original)
+                        .foregroundStyle(Palette.secondary)
+                        .frame(width: 16, height: 16)
+                        .accessibilityHidden(true)
+                }
+                Text(input.name)
+                    .font(.console(15))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(input.name)
+                Spacer(minLength: 4)
+                Menu {
+                    Button("Add Strip") { input.strips.append(input.nextStrip()) }
+                    Divider()
+                    Button("Remove \(input.name) from the Mix", role: .destructive) { model.remove(inputUID: input.uid) }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
                 .foregroundStyle(Palette.tertiary)
-                .lineLimit(1)
-            ChannelLevels(uid: input.uid, channels: input.channels)
-            Menu {
-                Button("Add Strip") { input.strips.append(input.nextStrip()) }
-                Divider()
-                Button("Remove \(input.name) from the Mix", role: .destructive) { model.remove(inputUID: input.uid) }
-            } label: {
-                Image(systemName: "ellipsis.circle")
+                .help("Add a strip, or remove this input")
+                .accessibilityLabel("\(input.name) options")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .foregroundStyle(Palette.tertiary)
-            .help("Add a strip, or remove this input")
-            .accessibilityLabel("\(input.name) options")
+            .frame(height: 20)
+            HStack(spacing: 6) {
+                Text(details)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.tertiary)
+                    .lineLimit(1)
+                ChannelLevels(uid: input.uid, channels: input.channels)
+            }
+            .padding(.leading, 13)
         }
-        .frame(height: 20)
         .padding(.horizontal, 4)
+        .frame(width: width, alignment: .leading)
     }
 
     private var details: String {
@@ -89,7 +105,9 @@ struct HealthDot: View {
     }
 
     private func help(_ status: InputStatus?) -> String {
-        guard model.isConnected(input) else { return "\(input.name) is not connected" }
+        guard model.isConnected(input) else {
+            return "\(input.name) is not connected. It joins the mix by itself when it is back."
+        }
         guard let status else { return "Not mixing" }
         var lines: [String] = []
         if let send = status.send { lines.append("To the call: " + describe(send)) }

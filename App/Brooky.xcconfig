@@ -13,6 +13,11 @@ MARKETING_VERSION = 0.1.0
 CURRENT_PROJECT_VERSION = 0.1.0
 // Must match MIN_MACOS in the Makefile, which checks it.
 MACOSX_DEPLOYMENT_TARGET = 14.0
+// Updates (docs/design.md, §9): where the app looks for them, and the
+// public half of the key that signs them, from `make update-key`. With no
+// key the app has no updater. Only `make app` builds the updater in.
+SPARKLE_FEED_URL = https://github.com/joeyave/macos-audio-mixer/releases/latest/download/appcast.xml
+SPARKLE_PUBLIC_KEY = 4xVF/XPXhfxd+aykWVD+Po6qUh2cLk63e5iQIpGda3M=
 
 // Below: settings for Xcode only. `make app` passes the same things to
 // swiftc and clang++ itself.

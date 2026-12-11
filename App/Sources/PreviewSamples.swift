@@ -9,7 +9,7 @@ extension AudioDevice {
         uid: "preview-interface", name: "USB Audio Interface", inputChannels: 4, outputChannels: 4,
         sampleRate: 48_000, transport: "USB", isBuiltIn: false, isMixerOutput: false)
     static let previewMicrophone = AudioDevice(
-        uid: "preview-microphone", name: "MacBook Microphone", inputChannels: 1, outputChannels: 0,
+        uid: "preview-microphone", name: "MacBook Air Microphone", inputChannels: 1, outputChannels: 0,
         sampleRate: 48_000, transport: "built-in", isBuiltIn: true, isMixerOutput: false)
     static let previewHeadphones = AudioDevice(
         uid: "preview-headphones", name: "Headphones", inputChannels: 0, outputChannels: 2,

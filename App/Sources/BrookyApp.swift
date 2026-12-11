@@ -9,6 +9,7 @@ import SwiftUI
 struct BrookyApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var model = Self.makeModel()
+    @State private var updater = Updater.shared
     @AppStorage(Appearance.key) private var appearance = Appearance.system
 
     private static func makeModel() -> MixerModel {
@@ -49,6 +50,10 @@ struct BrookyApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(after: .appInfo) {
+                if updater.isAvailable {
+                    Button("Check for Updates…") { updater.check() }
+                        .disabled(!updater.canCheck)
+                }
                 Divider()
                 Toggle("Open at Login", isOn: Binding(get: { model.openAtLogin },
                                                       set: { model.setOpenAtLogin($0) }))

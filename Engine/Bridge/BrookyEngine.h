@@ -137,9 +137,18 @@ typedef struct {
 
 bool am_session_input_stats(am_session* session, uint32_t input, am_bus bus, am_input_stats* stats);
 
-// Empty while all is well; otherwise why the session cannot go on (a device
-// went away or changed its rate). Returns the length of the text.
+// Empty while the session can go on; otherwise why it cannot (the driver went
+// away). Returns the length of the text.
 size_t am_session_problem(const am_session* session, char* text, size_t size);
+
+// An input or monitor device that went away, or changed its rate, falls
+// silent while the rest goes on. These say whether it is still there, and
+// attach to it again once it is back with the same rate and channels; a
+// false from reopen means the session has to be rebuilt for it.
+bool am_session_input_present(const am_session* session, uint32_t input);
+bool am_session_monitor_present(const am_session* session);
+bool am_session_reopen_input(am_session* session, uint32_t input);
+bool am_session_reopen_monitor(am_session* session);
 
 #ifdef __cplusplus
 }

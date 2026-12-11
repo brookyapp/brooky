@@ -16,6 +16,12 @@
 // Strips can be added, changed and removed while the session runs; the
 // devices cannot: a different set of inputs or another monitor device needs
 // a new Session.
+//
+// An input or monitor device that goes away (unplugged, Bluetooth out of
+// range) does not end the session: that input falls silent, or the Monitor
+// bus stops playing, and the rest goes on. When the device comes back with
+// the same rate and channels, reopenInput() or reopenMonitor() attaches to it
+// again while everything else keeps running.
 
 #pragma once
 
@@ -136,10 +142,22 @@ public:
     // With measureLoop; null otherwise.
     const LoopProbe* loopProbe() const noexcept { return probe_.get(); }
 
-    // Empty while all is well. Otherwise what stopped being true since the
-    // start — a device was unplugged or changed its sample rate — in words
-    // meant for the user. The session has to be rebuilt then.
+    // Empty while the session can go on. Otherwise why it cannot — the
+    // driver went away, or the monitor device that is also an input did — in
+    // words meant for the user. The session has to be rebuilt then.
     std::string problem() const;
+
+    // Whether a device is still the one the session was built with: false
+    // once it went away or changed its sample rate. Always true for a
+    // synthetic input, and for the monitor when not monitoring.
+    bool inputPresent(uint32_t index) const;
+    bool monitorPresent() const;
+    // Attach again to a device that came back under the same UID, while the
+    // session runs or before it starts. False, with nothing changed, when it
+    // is not there yet or no longer matches (another rate or channel count):
+    // the session has to be rebuilt for it then. Control thread only.
+    bool reopenInput(uint32_t index);
+    bool reopenMonitor();
 
     // How fast the input device runs relative to the bus's master clock, in
     // parts per million, as the HAL itself currently measures it. An
