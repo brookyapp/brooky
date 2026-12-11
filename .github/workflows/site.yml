@@ -1,0 +1,50 @@
+name: Site
+
+# Builds the site (Distribution/site) whenever it changes, so that a broken
+# page shows up here and not at make publish. It publishes nothing: the site
+# goes out with each release.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Distribution/site/**'
+      - 'App/Icon/AppIcon-1024.png'
+      - '.github/workflows/site.yml'
+  pull_request:
+    paths:
+      - 'Distribution/site/**'
+      - 'App/Icon/AppIcon-1024.png'
+      - '.github/workflows/site.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Linux: the site needs no Mac, and its minutes cost a tenth.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Distribution/site
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: Distribution/site/package-lock.json
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Build
+        # Made-up release details: make site and make dist pass the real ones.
+        env:
+          BROOKY_VERSION: 0.0.0
+          BROOKY_MIN_MACOS: '14.0'
+          BROOKY_DMG_URL: https://example.invalid/Brooky.dmg
+        run: npx astro build --outDir "$RUNNER_TEMP/site"
+      - name: Check the output
+        run: |
+          for f in index.html llms.txt robots.txt sitemap.xml; do
+            test -s "$RUNNER_TEMP/site/$f" || { echo "No $f in the build." >&2; exit 1; }
+          done
