@@ -1,8 +1,8 @@
-# Audio Mixer build. See docs/roadmap.md.
+# Brooky build. See docs/roadmap.md.
 #
 #   make                   build everything
 #   make test              test-driver and test-engine: needs no hardware and no sudo
-#   make driver            build build/AudioMixer.driver (universal)
+#   make driver            build build/Brooky.driver (universal)
 #   make test-driver       run the driver against a fake Core Audio host
 #   make test-engine       run the engine tests (SANITIZE=thread or address,undefined)
 #   make test-engine-long  the same plus two simulated hours of drifting clocks (minutes)
@@ -12,9 +12,9 @@
 #   make sign              sign the driver (SIGN_IDENTITY, default ad-hoc "-")
 #   make install-driver    sign, then install into /Library/Audio/Plug-Ins/HAL (sudo)
 #   make uninstall-driver  remove it again (sudo)
-#   make app               build build/AudioMixer.app: the SwiftUI app (universal, ad-hoc signed)
+#   make app               build build/Brooky.app: the SwiftUI app (universal, ad-hoc signed)
 #   make run-app           build it and open it
-#   make xcode             build the app from App/AudioMixer.xcodeproj instead (Debug, needs Xcode)
+#   make xcode             build the app from App/Brooky.xcodeproj instead (Debug, needs Xcode)
 
 ARCHS          ?= arm64 x86_64
 SIGN_IDENTITY  ?= -
@@ -29,8 +29,8 @@ DRIVER_VERSION      := $(call id,AM_DRIVER_VERSION)
 DRIVER_FACTORY_UUID := $(call id,AM_DRIVER_FACTORY_UUID)
 DRIVER_FACTORY_FUNC := $(call id,AM_DRIVER_FACTORY_FUNC)
 
-# The app's identity is in App/AudioMixer.xcconfig, which Xcode reads too.
-APP_CONFIG := App/AudioMixer.xcconfig
+# The app's identity is in App/Brooky.xcconfig, which Xcode reads too.
+APP_CONFIG := App/Brooky.xcconfig
 setting = $(shell sed -n 's/^$(1) *= *//p' $(APP_CONFIG))
 
 APP_NAME            := $(call setting,APP_DISPLAY_NAME)
@@ -53,6 +53,7 @@ APP     := $(BUILD)/$(APP_EXECUTABLE).app
 APP_BIN      := $(APP)/Contents/MacOS/$(APP_EXECUTABLE)
 APP_PLIST    := $(APP)/Contents/Info.plist
 APP_SIGNED   := $(APP)/Contents/_CodeSignature/CodeResources
+APP_ICON     := $(APP)/Contents/Resources/AppIcon.icns
 
 ARCH_FLAGS := $(foreach a,$(ARCHS),-arch $(a))
 CFLAGS := -std=c11 -Wall -Wextra -Werror -O2 -g \
@@ -75,7 +76,7 @@ ENGINE_TEST_SOURCES := $(wildcard Engine/Tests/*.cpp)
 # library, and the SwiftUI sources compiled once per architecture against it.
 BRIDGE         := Engine/Bridge
 ENGINE_LIB     := $(BUILD)/libengine.a
-ENGINE_OBJECTS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(ENGINE_SOURCES) $(BRIDGE)/AudioMixerEngine.cpp)
+ENGINE_OBJECTS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(ENGINE_SOURCES) $(BRIDGE)/BrookyEngine.cpp)
 APP_SOURCES    := $(wildcard App/Sources/*.swift)
 SWIFTFLAGS     := -O -wmo -swift-version 6 -parse-as-library -I $(BRIDGE) -module-cache-path $(BUILD)/module-cache
 APP_FRAMEWORKS := $(FRAMEWORKS) -framework AVFoundation -framework AppKit -framework SwiftUI -lc++
@@ -137,7 +138,7 @@ $(MIXER): Tools/mixer/main.cpp $(ENGINE_SOURCES) $(ENGINE_HEADERS) | $(BUILD)
 
 mixer: $(MIXER)
 
-$(BUILD)/obj/%.o: %.cpp $(ENGINE_HEADERS) $(BRIDGE)/AudioMixerEngine.h
+$(BUILD)/obj/%.o: %.cpp $(ENGINE_HEADERS) $(BRIDGE)/BrookyEngine.h
 	@mkdir -p $(dir $@)
 	clang++ $(CXXFLAGS) -I$(BRIDGE) -c -o $@ $<
 
@@ -145,7 +146,7 @@ $(ENGINE_LIB): $(ENGINE_OBJECTS)
 	rm -f $@
 	libtool -static -o $@ $^
 
-$(BUILD)/app-%/$(APP_EXECUTABLE): $(APP_SOURCES) $(ENGINE_LIB) $(BRIDGE)/AudioMixerEngine.h $(BRIDGE)/module.modulemap
+$(BUILD)/app-%/$(APP_EXECUTABLE): $(APP_SOURCES) $(ENGINE_LIB) $(BRIDGE)/BrookyEngine.h $(BRIDGE)/module.modulemap
 	@mkdir -p $(dir $@)
 	swiftc $(SWIFTFLAGS) -target $*-apple-macos$(MIN_MACOS) -o $@ $(APP_SOURCES) $(ENGINE_LIB) $(APP_FRAMEWORKS)
 
@@ -168,9 +169,16 @@ $(APP_PLIST): App/Info.plist $(APP_CONFIG)
 
 # Ad-hoc signed with the hardened runtime, as a release will be, so the
 # microphone entitlement is exercised during development too.
-$(APP_SIGNED): $(APP_BIN) $(APP_PLIST) App/AudioMixer.entitlements
+# App/Resources/AppIcon.icns is made from App/Icon/AppIcon-1024.png by
+# scripts/make-app-icon.sh and kept in the repository, so a build needs no
+# image tools. Xcode copies the same folder.
+$(APP_ICON): App/Resources/AppIcon.icns
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(APP_SIGNED): $(APP_BIN) $(APP_PLIST) $(APP_ICON) App/Brooky.entitlements
 	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime --timestamp=none \
-	    --entitlements App/AudioMixer.entitlements $(APP)
+	    --entitlements App/Brooky.entitlements $(APP)
 	codesign --verify --strict $(APP)
 
 app: $(APP_SIGNED)
@@ -178,10 +186,10 @@ app: $(APP_SIGNED)
 run-app: app
 	open $(APP)
 
-# The same app from App/AudioMixer.xcodeproj, Debug, with the SwiftUI previews
+# The same app from App/Brooky.xcodeproj, Debug, with the SwiftUI previews
 # compiled in: checks that the Xcode project still builds.
 xcode:
-	xcodebuild -project App/AudioMixer.xcodeproj -scheme AudioMixer -configuration Debug \
+	xcodebuild -project App/Brooky.xcodeproj -scheme Brooky -configuration Debug \
 	    -destination 'platform=macOS,arch=$(shell uname -m)' -derivedDataPath $(BUILD)/xcode -quiet build
 
 test-e2e: $(MIXER) $(PROBE)

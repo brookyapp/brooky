@@ -3,7 +3,7 @@
 // Everything here is called from the main actor. The engine does its audio
 // work on the devices' own threads and never waits for this side.
 
-import AudioMixerEngine
+import BrookyEngine
 import CoreAudio
 import Foundation
 
@@ -16,7 +16,7 @@ struct AudioDevice: Identifiable, Hashable, Sendable {
     let sampleRate: Double
     let transport: String
     let isBuiltIn: Bool
-    /// "Audio Mixer Out": the mix itself, never an input to it.
+    /// "Brooky Out": the mix itself, never an input to it.
     let isMixerOutput: Bool
 }
 

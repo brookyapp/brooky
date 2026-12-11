@@ -7,20 +7,20 @@
 	objects = {
 
 /* Begin PBXFileReference section */
-		4D1A00000000000000000004 /* AudioMixer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AudioMixer.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		4D1A00000000000000000005 /* AudioMixer.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = AudioMixer.xcconfig; sourceTree = "<group>"; };
+		4D1A00000000000000000004 /* Brooky.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Brooky.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4D1A00000000000000000005 /* Brooky.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Brooky.xcconfig; sourceTree = "<group>"; };
 		4D1A00000000000000000006 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		4D1A00000000000000000007 /* AudioMixer.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AudioMixer.entitlements; sourceTree = "<group>"; };
+		4D1A00000000000000000007 /* Brooky.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Brooky.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		4D1A00000000000000000013 /* Exceptions for "Bridge" folder in "AudioMixer" target */ = {
+		4D1A00000000000000000013 /* Exceptions for "Bridge" folder in "Brooky" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				AudioMixerEngine.h,
+				BrookyEngine.h,
 				module.modulemap,
 			);
-			target = 4D1A00000000000000000020 /* AudioMixer */;
+			target = 4D1A00000000000000000020 /* Brooky */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -39,10 +39,15 @@
 		4D1A00000000000000000012 /* Bridge */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				4D1A00000000000000000013 /* Exceptions for "Bridge" folder in "AudioMixer" target */,
+				4D1A00000000000000000013 /* Exceptions for "Bridge" folder in "Brooky" target */,
 			);
 			name = Bridge;
 			path = ../Engine/Bridge;
+			sourceTree = "<group>";
+		};
+		4D1A00000000000000000014 /* Resources */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Resources;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -64,9 +69,10 @@
 				4D1A00000000000000000010 /* Sources */,
 				4D1A00000000000000000011 /* Engine */,
 				4D1A00000000000000000012 /* Bridge */,
-				4D1A00000000000000000005 /* AudioMixer.xcconfig */,
+				4D1A00000000000000000014 /* Resources */,
+				4D1A00000000000000000005 /* Brooky.xcconfig */,
 				4D1A00000000000000000006 /* Info.plist */,
-				4D1A00000000000000000007 /* AudioMixer.entitlements */,
+				4D1A00000000000000000007 /* Brooky.entitlements */,
 				4D1A00000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -74,7 +80,7 @@
 		4D1A00000000000000000003 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				4D1A00000000000000000004 /* AudioMixer.app */,
+				4D1A00000000000000000004 /* Brooky.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -82,9 +88,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		4D1A00000000000000000020 /* AudioMixer */ = {
+		4D1A00000000000000000020 /* Brooky */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 4D1A00000000000000000033 /* Build configuration list for PBXNativeTarget "AudioMixer" */;
+			buildConfigurationList = 4D1A00000000000000000033 /* Build configuration list for PBXNativeTarget "Brooky" */;
 			buildPhases = (
 				4D1A00000000000000000021 /* Sources */,
 				4D1A00000000000000000022 /* Frameworks */,
@@ -98,12 +104,13 @@
 				4D1A00000000000000000010 /* Sources */,
 				4D1A00000000000000000011 /* Engine */,
 				4D1A00000000000000000012 /* Bridge */,
+				4D1A00000000000000000014 /* Resources */,
 			);
-			name = AudioMixer;
+			name = Brooky;
 			packageProductDependencies = (
 			);
-			productName = AudioMixer;
-			productReference = 4D1A00000000000000000004 /* AudioMixer.app */;
+			productName = Brooky;
+			productReference = 4D1A00000000000000000004 /* Brooky.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -121,7 +128,7 @@
 					};
 				};
 			};
-			buildConfigurationList = 4D1A00000000000000000030 /* Build configuration list for PBXProject "AudioMixer" */;
+			buildConfigurationList = 4D1A00000000000000000030 /* Build configuration list for PBXProject "Brooky" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -135,7 +142,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				4D1A00000000000000000020 /* AudioMixer */,
+				4D1A00000000000000000020 /* Brooky */,
 			);
 		};
 /* End PBXProject section */
@@ -191,14 +198,14 @@
 		};
 		4D1A00000000000000000034 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 4D1A00000000000000000005 /* AudioMixer.xcconfig */;
+			baseConfigurationReference = 4D1A00000000000000000005 /* Brooky.xcconfig */;
 			buildSettings = {
 			};
 			name = Debug;
 		};
 		4D1A00000000000000000035 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 4D1A00000000000000000005 /* AudioMixer.xcconfig */;
+			baseConfigurationReference = 4D1A00000000000000000005 /* Brooky.xcconfig */;
 			buildSettings = {
 			};
 			name = Release;
@@ -206,7 +213,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		4D1A00000000000000000030 /* Build configuration list for PBXProject "AudioMixer" */ = {
+		4D1A00000000000000000030 /* Build configuration list for PBXProject "Brooky" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				4D1A00000000000000000031 /* Debug */,
@@ -215,7 +222,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		4D1A00000000000000000033 /* Build configuration list for PBXNativeTarget "AudioMixer" */ = {
+		4D1A00000000000000000033 /* Build configuration list for PBXNativeTarget "Brooky" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				4D1A00000000000000000034 /* Debug */,

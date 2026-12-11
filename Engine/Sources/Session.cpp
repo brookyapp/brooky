@@ -95,7 +95,7 @@ Session::Session(const SessionConfig& config)
 {
     const std::optional<DeviceInfo> sink = deviceForUID(AM_SINK_UID);
     if (!sink) {
-        throw std::runtime_error("the Audio Mixer driver is not installed (no \"" AM_SINK_NAME "\"); run `make install-driver`");
+        throw std::runtime_error("the Brooky driver is not installed (no \"" AM_SINK_NAME "\"); run `make install-driver`");
     }
     sink_ = *sink;
     driverVersion_ = am::driverVersion(sink_.id);

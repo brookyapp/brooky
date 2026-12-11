@@ -15,9 +15,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "4D1A00000000000000000020"
-               BuildableName = "AudioMixer.app"
-               BlueprintName = "AudioMixer"
-               ReferencedContainer = "container:AudioMixer.xcodeproj">
+               BuildableName = "Brooky.app"
+               BlueprintName = "Brooky"
+               ReferencedContainer = "container:Brooky.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -43,9 +43,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "4D1A00000000000000000020"
-            BuildableName = "AudioMixer.app"
-            BlueprintName = "AudioMixer"
-            ReferencedContainer = "container:AudioMixer.xcodeproj">
+            BuildableName = "Brooky.app"
+            BlueprintName = "Brooky"
+            ReferencedContainer = "container:Brooky.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
       <CommandLineArguments>
@@ -70,9 +70,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "4D1A00000000000000000020"
-            BuildableName = "AudioMixer.app"
-            BlueprintName = "AudioMixer"
-            ReferencedContainer = "container:AudioMixer.xcodeproj">
+            BuildableName = "Brooky.app"
+            BlueprintName = "Brooky"
+            ReferencedContainer = "container:Brooky.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

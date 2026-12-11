@@ -6,7 +6,7 @@
 //        probe --tone L,R [seconds]     only record; measure a tone on each side
 //
 // The loop test plays a pseudo-random stereo signal into the hidden
-// "Audio Mixer Sink" and records "Audio Mixer Out" at the same time. Every
+// "Brooky Sink" and records "Brooky Out" at the same time. Every
 // recorded frame is checked as it arrives, so runs of any length use constant
 // memory. It reports bit-exact, dropped and wrong frames, the loop latency and
 // the actual frame rate.
@@ -16,7 +16,7 @@
 //
 // --decode checks a mix made from the coded test signal (`mixer run
 // --test-input`, see Shared/TestSignal.h). L and R name the source channel
-// expected in the left and right of "Audio Mixer Out", counted from 1, or 0
+// expected in the left and right of "Brooky Out", counted from 1, or 0
 // for silence, or x for a side that is not checked. It passes if each side
 // carries exactly that channel with every frame in order.
 //

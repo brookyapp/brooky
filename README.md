@@ -1,8 +1,8 @@
-# macOS Audio Mixer
+# Brooky
 
-An open-source mixer for macOS (in design): several physical audio sources → channel selection and mixing → a virtual audio input for Zoom, OBS, DAWs and any other app.
+An open-source audio mixer for macOS: several physical audio sources → channel selection and mixing → a virtual audio input for Zoom, OBS, DAWs and any other app.
 
-**Status: early development.** The virtual-device driver works (stage 1), and an engine mixes several input devices into it, each on its own clock and at its own sample rate, with a separate monitor mix on headphones or speakers (stages 2–4). A first macOS app drives the engine: add devices, build strips, change levels while listening, watch the meters (stage 5, first part). Presets, an installer inside the app and surviving unplugged devices are still to come. See the [design](docs/design.md) and the [roadmap](docs/roadmap.md).
+**Status: early development.** The virtual-device driver works (stage 1), and an engine mixes several input devices into it, each on its own clock and at its own sample rate, with a separate monitor mix on headphones or speakers (stages 2–4). The Brooky app drives the engine from a console window or a mixer in the menu bar, in light and dark: add devices, build strips, set levels with faders and knobs while listening, watch the meters (stage 5). Presets, an installer inside the app and surviving unplugged devices are still to come. See the [design](docs/design.md) and the [roadmap](docs/roadmap.md).
 
 ## Why
 
@@ -54,25 +54,27 @@ make uninstall-driver
 With the driver installed, open the app:
 
 ```bash
-make run-app            # builds build/AudioMixer.app and opens it
+make run-app            # builds build/Brooky.app and opens it
 ```
 
-Add input devices from the list on the left, then press Start. Each input shows a meter for every channel and its strips: mono or stereo, which channels, gain, pan (or balance for a stereo strip), mute, and how much goes into each of the two mixes — **Send**, which apps record from "Audio Mixer Out", and **Monitor**, which plays on the device picked at the bottom. Changes to strips take effect while mixing, without clicks. Adding or removing a device, or picking another monitor device, restarts mixing for a moment.
+Add input devices with **+**, then press Start. Each device gets a group of strips side by side, like a mixing desk: which channels (mono or stereo), pan (or balance for a stereo strip), mute, and a fader with its meter. Everything goes into **Call**, the mix apps record from "Brooky Out". Turn on **Headphone mix** for a second mix, **Ears**, played on headphones or speakers of your choice; each strip then gets a knob for each mix. Both mixes have their own fader. Changes take effect while mixing, without clicks. Adding or removing a device, or turning the headphone mix on or off, restarts mixing for a moment.
+
+Closing the window keeps mixing: the menu bar icon has a small mixer with the same strips, Start/Stop, and the way back to the window. View › Appearance picks light, dark or the Mac's own.
 
 - The first Start asks for microphone access; without it macOS gives the app only silence.
 - The built-in microphone starts out of the monitor mix, so that it does not feed back through the built-in speakers.
 - A banner says when the driver is missing or older than the app, and when a device went away and mixing had to stop.
 - Settings are not saved between launches yet.
 
-For development, `open build/AudioMixer.app --args -ShowTestDevices YES` also offers a test tone as an input and the driver's hidden sink as a silent monitor, so the app can be tried without making a sound.
+For development, `open build/Brooky.app --args -ShowTestDevices YES` also offers a test tone as an input and the driver's hidden sink as a silent monitor, so the app can be tried without making a sound.
 
 ### Working on the app in Xcode
 
-`App/AudioMixer.xcodeproj` is the same app as an Xcode project: open it to edit the SwiftUI views with live previews and to run the app under the debugger. It builds the same files as `make app`, and both read the app's name, bundle ID and version from `App/AudioMixer.xcconfig`. The previews use made-up devices and levels, so they need no driver and make no sound. `make xcode` builds the project from the command line.
+`App/Brooky.xcodeproj` is the same app as an Xcode project: open it to edit the SwiftUI views with live previews and to run the app under the debugger. It builds the same files as `make app`, and both read the app's name, bundle ID and version from `App/Brooky.xcconfig`. The previews use made-up devices and levels, so they need no driver and make no sound. `make xcode` builds the project from the command line. The Debug app takes `-PreviewData YES` to open on that made-up mix, with `-PreviewEars NO` (no headphone mix), `-PreviewMenuBar YES` (the menu bar mixer in the window) and `-Appearance light` or `dark`.
 
 ## The command-line engine
 
-With the driver installed, `build/mixer` mixes input devices into the virtual input "Audio Mixer Out", which any app can then select as its microphone:
+With the driver installed, `build/mixer` mixes input devices into the virtual input "Brooky Out", which any app can then select as its microphone:
 
 ```bash
 build/mixer devices                                        # what is connected

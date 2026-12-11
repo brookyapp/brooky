@@ -1,5 +1,5 @@
-// ContentView.swift — the window: devices to add on the left, the inputs in
-// the mix in the middle, the two buses at the bottom.
+// ContentView.swift — the main window, laid out like a mixing desk: the
+// inputs' strips side by side, grouped by device, and the mixes on the right.
 
 import SwiftUI
 
@@ -7,171 +7,204 @@ struct ContentView: View {
     @Environment(MixerModel.self) private var model
 
     var body: some View {
-        NavigationSplitView {
-            DeviceList()
-                .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 340)
-        } detail: {
-            MixView()
-        }
-        .navigationTitle("Audio Mixer")
-        .navigationSubtitle(model.running ? "Mixing into “\(Engine.virtualInputName)”" : "Stopped")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                if model.running {
-                    Button {
-                        model.stop()
-                    } label: {
-                        Label("Stop", systemImage: "stop.fill")
-                    }
-                    .help("Stop mixing")
-                } else {
-                    Button {
-                        Task { await model.start() }
-                    } label: {
-                        Label("Start", systemImage: "play.fill")
-                    }
-                    .disabled(!model.canStart)
-                    .help("Start mixing into “\(Engine.virtualInputName)”")
-                }
-            }
-        }
-    }
-}
-
-/// Input devices that can be added to the mix.
-struct DeviceList: View {
-    @Environment(MixerModel.self) private var model
-
-    var body: some View {
-        List {
-            Section("Input Devices") {
-                ForEach(model.inputDevices) { device in
-                    let added = model.inputs.contains { $0.uid == device.uid }
-                    HStack(spacing: 8) {
-                        Image(systemName: icon(for: device))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 18)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(device.name).lineLimit(1)
-                            Text("\(device.inputChannels) ch · \(String(format: "%g", device.sampleRate / 1000)) kHz · \(device.transport)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if added {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                                .help("In the mix")
-                        } else {
-                            Button {
-                                model.add(device)
-                            } label: {
-                                Image(systemName: "plus.circle")
-                            }
-                            .buttonStyle(.borderless)
-                            .help("Add to the mix")
-                            .accessibilityLabel("Add \(device.name)")
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-                if model.inputDevices.isEmpty {
-                    Text("No input devices").foregroundStyle(.secondary)
-                }
-            }
-        }
-        .listStyle(.sidebar)
-    }
-
-    private func icon(for device: AudioDevice) -> String {
-        if device.uid == MixerModel.testToneUID { return "waveform" }
-        if device.isBuiltIn { return "laptopcomputer" }
-        if device.transport == "virtual" || device.transport == "aggregate" { return "point.3.connected.trianglepath.dotted" }
-        return device.inputChannels > 2 ? "slider.vertical.3" : "mic"
-    }
-}
-
-struct MixView: View {
-    @Environment(MixerModel.self) private var model
-
-    var body: some View {
-        @Bindable var model = model
         VStack(spacing: 0) {
             Banners()
-            if model.inputs.isEmpty {
-                ContentUnavailableView {
-                    Label("Nothing to Mix Yet", systemImage: "slider.horizontal.3")
-                } description: {
-                    Text("Add an input device from the list on the left: a microphone, an audio interface such as an HX Stomp, or any other input.")
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    VStack(spacing: 14) {
-                        ForEach($model.inputs) { $input in
-                            InputView(input: $input)
-                        }
-                    }
-                    .padding(16)
-                }
+            HStack(spacing: 0) {
+                Console()
+                MixesPanel()
             }
-            Divider()
-            BusBar()
+        }
+        .background(Palette.window)
+        .foregroundStyle(Palette.text)
+        .navigationTitle("Brooky")
+        .toolbarBackground(Palette.panel, for: .windowToolbar)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                StatusPill()
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                AddInputMenu {
+                    Label("Add Input", systemImage: "plus")
+                }
+                .help("Add an input device to the mix")
+                StartStopButton()
+            }
         }
     }
 }
 
-/// The two mixes: what apps record, and what you hear.
-struct BusBar: View {
+/// Mixing or not, at what rate, and whether any sound was lost.
+struct StatusPill: View {
+    @Environment(MixerModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(color)
+                .frame(width: 8, height: 8)
+                .shadow(color: model.running ? color : .clear, radius: 4)
+            Text(text)
+                .font(.system(size: 12).monospacedDigit())
+                .foregroundStyle(Palette.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(Palette.groove.opacity(0.6), in: Capsule())
+        .overlay(Capsule().strokeBorder(Palette.line))
+        .help(help)
+    }
+
+    private var color: Color {
+        if !model.running { return Palette.tertiary }
+        return model.dropouts > 0 ? Palette.meterMid : Palette.running
+    }
+
+    private var text: String {
+        if model.starting { return "Starting…" }
+        guard model.running else { return "Stopped" }
+        var parts = ["Mixing"]
+        if let bus = model.sendBus {
+            parts.append(String(format: "%g kHz", bus.rate / 1000))
+            parts.append("buffer \(bus.bufferFrames)")
+        }
+        let lost = model.dropouts
+        parts.append(lost == 0 ? "no dropouts" : "\(lost) dropout\(lost == 1 ? "" : "s")")
+        return parts.joined(separator: "  ·  ")
+    }
+
+    private var help: String {
+        guard model.running else { return "Press Start to begin mixing into “\(Engine.virtualInputName)”" }
+        return "Mixing into “\(Engine.virtualInputName)”. A dropout is a moment of sound lost or repeated "
+            + "while an input kept up with the mix."
+    }
+}
+
+struct StartStopButton: View {
+    @Environment(MixerModel.self) private var model
+
+    var body: some View {
+        if model.running {
+            Button {
+                model.stop()
+            } label: {
+                Label("Stop", systemImage: "stop.fill")
+            }
+            .help("Stop mixing")
+        } else {
+            Button {
+                Task { await model.start() }
+            } label: {
+                Label("Start", systemImage: "play.fill")
+            }
+            .disabled(!model.canStart)
+            .help("Start mixing into “\(Engine.virtualInputName)”")
+        }
+    }
+}
+
+/// A menu of the input devices not yet in the mix.
+struct AddInputMenu<Label: View>: View {
+    @Environment(MixerModel.self) private var model
+    @ViewBuilder var label: Label
+
+    var body: some View {
+        let free = model.inputDevices.filter { device in !model.inputs.contains { $0.uid == device.uid } }
+        Menu {
+            Section("Input Devices") {
+                ForEach(free) { device in
+                    Button("\(device.name)  ·  \(device.inputChannels) ch") { model.add(device) }
+                }
+                if free.isEmpty {
+                    Text(model.inputDevices.isEmpty ? "No input devices" : "Every input device is in the mix")
+                }
+            }
+        } label: {
+            label
+        }
+    }
+}
+
+// MARK: The strips
+
+struct Console: View {
     @Environment(MixerModel.self) private var model
 
     var body: some View {
         @Bindable var model = model
-        HStack(alignment: .top, spacing: 28) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.up.forward.app")
-                    Text("Send").font(.headline)
-                    Text("→ \(Engine.virtualInputName)").foregroundStyle(.secondary)
-                }
-                StereoMeter(levels: model.meters.send)
-                Text(busText(model.sendBus)).font(.caption).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "headphones")
-                    Text("Monitor").font(.headline)
-                    Picker("Monitor", selection: $model.monitorUID) {
-                        Text("None").tag(String?.none)
-                        Divider()
-                        ForEach(model.outputDevices) { device in
-                            Text(device.name).tag(Optional(device.uid))
+        if model.inputs.isEmpty {
+            EmptyConsole()
+        } else {
+            GeometryReader { geometry in
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach($model.inputs) { $input in
+                            InputGroup(input: $input, firstTag: firstTag(of: input))
                         }
+                        AddColumn()
                     }
-                    .labelsHidden()
-                    .fixedSize()
-                    .controlSize(.small)
-                    .help("Where you hear the mix. Changing it while running restarts mixing.")
+                    .padding(16)
+                    .frame(minWidth: geometry.size.width, minHeight: geometry.size.height,
+                           maxHeight: geometry.size.height, alignment: .topLeading)
                 }
-                StereoMeter(levels: model.meters.monitor)
-                Text(model.monitorUID == nil ? "Not monitoring" : busText(model.monitorBus))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(16)
-        .background(.bar)
     }
 
-    private func busText(_ bus: BusInfo?) -> String {
-        guard let bus else { return "Not running" }
-        let ms = Double(bus.bufferFrames) / bus.rate * 1000
-        return String(format: "%g kHz · buffer %d (%.1f ms)", bus.rate / 1000, bus.bufferFrames, ms)
+    /// Strips are coloured in order across all inputs.
+    private func firstTag(of input: InputSettings) -> Int {
+        model.inputs.prefix { $0.uid != input.uid }.reduce(0) { $0 + $1.strips.count }
     }
 }
+
+/// The dashed place at the end of the strips for adding another input.
+struct AddColumn: View {
+    var body: some View {
+        AddInputMenu {
+            VStack(spacing: 6) {
+                Image(systemName: "plus").font(.system(size: 22, weight: .light))
+                Text("Add a device").font(.system(size: 12))
+            }
+            .foregroundStyle(Palette.tertiary)
+            .frame(width: 120)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Palette.tick, style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
+        .padding(.top, 28)
+    }
+}
+
+struct EmptyConsole: View {
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "slider.vertical.3")
+                .font(.system(size: 40, weight: .light))
+                .foregroundStyle(Palette.tertiary)
+            Text("Nothing to mix yet").font(.console(26))
+            Text("Add an input: a microphone, an audio interface such as an HX Stomp, or any other input device. "
+                + "Each one gets its own strips here.")
+                .font(.system(size: 13))
+                .foregroundStyle(Palette.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 380)
+            AddInputMenu {
+                Text("Add an Input")
+            }
+            .fixedSize()
+            .controlSize(.large)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(Palette.tick, style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
+            .padding(16))
+    }
+}
+
+// MARK: Banners
 
 /// Things the user has to know about, most serious first.
 struct Banners: View {
@@ -208,7 +241,7 @@ struct Banners: View {
                 }
             } else if model.microphone == .denied, model.inputs.contains(where: { $0.testToneRate == nil }) {
                 Banner(kind: .warning, title: "Microphone access is off",
-                       message: "Without it macOS gives Audio Mixer only silence from input devices.") {
+                       message: "Without it macOS gives Brooky only silence from input devices.") {
                     Button("Open Privacy Settings") { MicrophoneAccess.openSettings() }
                 }
             }
@@ -240,18 +273,18 @@ struct Banner<Actions: View>: View {
                 .font(.title3)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.headline)
-                Text(.init(message)).font(.callout).foregroundStyle(.secondary)
+                Text(.init(message)).font(.callout).foregroundStyle(Palette.secondary)
             }
             Spacer(minLength: 12)
             HStack { actions }.controlSize(.small)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(color.opacity(0.35)))
+        .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(color.opacity(0.4)))
     }
 
-    private var color: Color { kind == .error ? .red : .orange }
+    private var color: Color { kind == .error ? Palette.mute : Palette.meterMid }
 }
 
 extension Banner where Actions == EmptyView {
@@ -261,10 +294,16 @@ extension Banner where Actions == EmptyView {
 }
 
 #if DEBUG
-#Preview("Mixing") {
+#Preview("Mixing, headphone mix on") {
     ContentView()
         .environment(MixerModel.preview())
-        .frame(width: 1080, height: 760)
+        .frame(width: 1280, height: 800)
+}
+
+#Preview("Mixing, call only") {
+    ContentView()
+        .environment(MixerModel.preview(ears: false))
+        .frame(width: 1280, height: 800)
 }
 
 #Preview("Nothing added yet") {

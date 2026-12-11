@@ -16,7 +16,7 @@ Last updated **December 2026**. Details stages 0–5 from the [design, §7](desi
 ### Layout
 
 ```
-Driver/                 C11 AudioServerPlugIn → AudioMixer.driver
+Driver/                 C11 AudioServerPlugIn → Brooky.driver
   Sources/plugin.c      the whole driver, one file
   Info.plist.in         filled in from Shared/Identity.h by the Makefile
 Shared/
@@ -33,11 +33,14 @@ Tools/
   mixer/                the engine as a command-line tool
 App/                    SwiftUI app (stage 5): built by the Makefile with swiftc, or by Xcode
   Sources/              model, engine wrapper, views, preview samples
-  AudioMixer.xcodeproj  the same app as an Xcode project, for editing with live previews
-  AudioMixer.xcconfig   the app's name, bundle ID and version, and its Xcode settings
-  Info.plist, AudioMixer.entitlements
+  Brooky.xcodeproj      the same app as an Xcode project, for editing with live previews
+  Brooky.xcconfig       the app's name, bundle ID and version, and its Xcode settings
+  Info.plist, Brooky.entitlements
+  Icon/                 the app icon's 1024 px master
+  Resources/            AppIcon.icns, made from it; copied into the app by both builds
 scripts/
   install-driver-dev.sh, uninstall-driver-dev.sh
+  make-app-icon.sh      AppIcon.icns from the master
   test-e2e.sh           routing, resampling and monitoring test through the installed driver
 Makefile
 .github/workflows/ci.yml
@@ -48,17 +51,18 @@ Makefile
 - **Make + clang** for the driver, the engine and the tools. None of them has dependencies; an Xcode project would be overkill and reads poorly in diffs.
 - Flags: `-std=c11` (driver, C tools) or `-std=c++20` (engine), `-Wall -Wextra -Werror -O2`, universal (`-arch arm64 -arch x86_64`), `-mmacosx-version-min=14.0`.
 - Targets: `make` (everything), `make test` (`test-driver` + `test-engine`), `make test-e2e`, `make install-driver`, `make uninstall-driver`, `make clean`. `make test-engine SANITIZE=thread` builds and runs the engine tests under a sanitizer; `make test-engine-long` adds two simulated hours of drifting clocks.
-- **The app** is built by `make app` with `swiftc`, like everything else. `App/AudioMixer.xcodeproj` builds the same sources in Xcode, for SwiftUI previews and the debugger; `make xcode` checks that it still builds.
+- **The app** is built by `make app` with `swiftc`, like everything else. `App/Brooky.xcodeproj` builds the same sources in Xcode, for SwiftUI previews and the debugger; `make xcode` checks that it still builds.
 
 ### Identifiers
 
-The driver's names live in `Shared/Identity.h`, the app's in `App/AudioMixer.xcconfig` (read by both Xcode and the Makefile); none is repeated anywhere else. Working values until a name is chosen:
+The driver's names live in `Shared/Identity.h`, the app's in `App/Brooky.xcconfig` (read by both Xcode and the Makefile); none is repeated anywhere else. The project is called **Brooky** (a small brook: several sources flowing into one). Until December 2026 it had the working name "Audio Mixer"; this document uses the new names throughout, also for the stages built before the rename.
 
 | | Value |
 |---|---|
-| Driver bundle ID | `io.github.joeyave.audiomixer.driver` |
-| Visible input | "Audio Mixer Out", UID `AudioMixerOut_UID` |
-| Hidden output | "Audio Mixer Sink", UID `AudioMixerSink_UID` |
+| App | Brooky, bundle ID `io.github.joeyave.brooky` |
+| Driver bundle ID | `io.github.joeyave.brooky.driver` |
+| Visible input | "Brooky Out", UID `BrookyOut_UID` |
+| Hidden output | "Brooky Sink", UID `BrookySink_UID` |
 
 Zoom and other apps remember a device **by UID**. The UID must therefore be final before the first public release; it cannot change afterwards.
 
@@ -86,7 +90,7 @@ The result is recorded in the [design, §5](design.md#5-a-virtual-device-without
 
 Releases for users are signed with Developer ID and notarized in any case; the question is only how to develop before then.
 
-**Result (November 2026):** option 1 works. On macOS 15.8.3 (Apple Silicon) the ad-hoc signed probe driver loads, "Audio Mixer Out" appears as a 2-channel 48 kHz virtual input, and a client capturing from it receives about 48,000 frames per second of silence. The fake host passes all 245 checks. Development continues with ad-hoc signing.
+**Result (November 2026):** option 1 works. On macOS 15.8.3 (Apple Silicon) the ad-hoc signed probe driver loads, "Brooky Out" appears as a 2-channel 48 kHz virtual input, and a client capturing from it receives about 48,000 frames per second of silence. The fake host passes all 245 checks. Development continues with ad-hoc signing.
 
 ### 1.2 Objects and properties (2–3 days)
 
@@ -95,15 +99,15 @@ The driver publishes:
 | Object | Key properties |
 |---|---|
 | Plug-in | device list, UID → device translation, resource bundle |
-| **Audio Mixer Out** (input) | name, manufacturer, UID, transport = Virtual, can be default device (yes), default system device (no), latency, safety offset, rate 48 kHz, available rates, `ZeroTimeStampPeriod`, preferred stereo channels 1–2 |
-| **Audio Mixer Sink** (output) | the same, plus `IsHidden = 1`, cannot be a default device |
+| **Brooky Out** (input) | name, manufacturer, UID, transport = Virtual, can be default device (yes), default system device (no), latency, safety offset, rate 48 kHz, available rates, `ZeroTimeStampPeriod`, preferred stereo channels 1–2 |
+| **Brooky Sink** (output) | the same, plus `IsHidden = 1`, cannot be a default device |
 | Each device's stream | direction, terminal type (microphone for the input), starting channel, format: 2 channels, Float32, 48 kHz, interleaved |
 
 A hidden device is not included in the regular device list and cannot be a default device; it can only be found by UID (`kAudioHardwarePropertyTranslateUIDToDevice`). Users therefore cannot pick it as speakers, while our app finds it without trouble.
 
 The devices have no volume or mute controls: levels belong to the app.
 
-**Result (November 2026):** both devices are published. The fake host passes 474 checks, including a shared timeline for the two devices and a deliberately broken build (sink not hidden) that the tests catch. On macOS 15.8.3, "Audio Mixer Out" is listed by the system and in System Information, "Audio Mixer Sink" is not, both are found by UID, and both run I/O at about 48,000 frames per second. The input still delivers silence; the ring buffer comes in step 1.3.
+**Result (November 2026):** both devices are published. The fake host passes 474 checks, including a shared timeline for the two devices and a deliberately broken build (sink not hidden) that the tests catch. On macOS 15.8.3, "Brooky Out" is listed by the system and in System Information, "Brooky Sink" is not, both are found by UID, and both run I/O at about 48,000 frames per second. The input still delivers silence; the ring buffer comes in step 1.3.
 
 ### 1.3 I/O (1–2 days)
 
@@ -121,7 +125,7 @@ The devices have no volume or mute controls: levels belong to the app.
 
 ### 1.4 Fake host `hal-harness` (1 day)
 
-A utility that loads `AudioMixer.driver` as a regular library and calls its functions the way `coreaudiod` does. Runs without `sudo` or installation, and in CI.
+A utility that loads `Brooky.driver` as a regular library and calls its functions the way `coreaudiod` does. Runs without `sudo` or installation, and in CI.
 
 Checks:
 
@@ -157,7 +161,7 @@ Verification: 600 fake-host checks pass on arm64, on the x86_64 slice under Rose
 - `scripts/install-driver-dev.sh`: build → sign (method from step 1.1) → `sudo` copy into `/Library/Audio/Plug-Ins/HAL` → `sudo killall coreaudiod`. Plus a matching uninstall script.
 - `probe` (C CLI, `make probe`):
   - finds the hidden output by UID and plays a pseudo-random stereo signal into it, derived from the frame index;
-  - records from "Audio Mixer Out" at the same time and checks every frame as it arrives, using the two devices' shared sample time to line them up — no correlation search, constant memory for runs of any length;
+  - records from "Brooky Out" at the same time and checks every frame as it arrives, using the two devices' shared sample time to line them up — no correlation search, constant memory for runs of any length;
   - prints bit-exact / dropped / wrong frames, loop latency in frames and ms, and the actual input rate;
   - `probe --listen` only records and reports anything non-silent.
 
@@ -165,9 +169,9 @@ Verification: 600 fake-host checks pass on arm64, on the x86_64 slice under Rose
 
 | Check | Expected result |
 |---|---|
-| Audio MIDI Setup | "Audio Mixer Out" is an input, 2 channels, 48 kHz; Sink is not visible |
-| System Settings → Sound → Input | "Audio Mixer Out" can be selected |
-| QuickTime recording from "Audio Mixer Out" while `probe` plays a tone | A clean tone, no clicks |
+| Audio MIDI Setup | "Brooky Out" is an input, 2 channels, 48 kHz; Sink is not visible |
+| System Settings → Sound → Input | "Brooky Out" can be selected |
+| QuickTime recording from "Brooky Out" while `probe` plays a tone | A clean tone, no clicks |
 | Zoom → Settings → Audio → Microphone | The device is listed and the level meter reacts |
 | `probe` killed mid-write (`kill -9`) | Within ≤ 200 ms the input returns silence, no looping audio |
 | `sudo killall coreaudiod` while `probe` runs | The device comes back; `probe` reconnects and writes again |
@@ -177,14 +181,14 @@ Verification: 600 fake-host checks pass on arm64, on the x86_64 slice under Rose
 
 - 30 minutes of `probe 1800`: 86,400,512 frames compared, **all bit-exact**, 0 dropped, 0 wrong; input rate 48,000.3 frames/s; loop latency 1,024 frames at the start and nothing dropped afterwards.
 - `probe` killed with `kill -9` mid-write, then `probe --listen`: the input is silent, no looping audio.
-- System Information lists "Audio Mixer Out" (2 channels, 48 kHz, Virtual); the sink is not listed.
+- System Information lists "Brooky Out" (2 channels, 48 kHz, Virtual); the sink is not listed.
 - Still to check by hand: Audio MIDI Setup, System Settings, QuickTime, Zoom, and a `coreaudiod` restart while `probe` runs.
 
 ### Done when
 
 - `make test-driver` is green locally and in CI;
 - `probe` shows a bit-exact match and stable latency for 30 minutes;
-- QuickTime and Zoom see and record "Audio Mixer Out";
+- QuickTime and Zoom see and record "Brooky Out";
 - the development signing method is known and recorded in the design.
 
 ## Stage 1 risks
@@ -198,7 +202,7 @@ Verification: 600 fake-host checks pass on arm64, on the x86_64 slice under Rose
 
 ## Stage 2. Engine with one input device (December 2026)
 
-**Goal:** capture one device in full, build mono and stereo strips from any of its channels, mix them into stereo and play the mix into the hidden sink, so that "Audio Mixer Out" carries it. The virtual device is the master clock. No resampler yet: the input device has to run at 48 kHz.
+**Goal:** capture one device in full, build mono and stereo strips from any of its channels, mix them into stereo and play the mix into the hidden sink, so that "Brooky Out" carries it. The virtual device is the master clock. No resampler yet: the input device has to run at 48 kHz.
 
 ### What was built
 
@@ -231,8 +235,8 @@ Both are audible and both are counted. How often they happen depends on the drif
 | Simulated clocks: equal rates with five block-size combinations, late capture callbacks | No frame lost in two simulated minutes each |
 | Simulated clocks: input 100 ppm fast or slow for ten minutes | Only the expected trims or gaps; every frame is whole and in order between them |
 | Capture and master on real threads, starved and flooded at random | Millions of frames, none torn |
-| **Through the real HAL and the installed driver** (`make test-e2e`): 24 routing cases with the 8-channel test source, recorded from "Audio Mixer Out" | All pass: the expected channel on each side, every frame in order, about 96,000 frames per case. A deliberately wrong expectation fails |
-| Real device: MacBook Air microphone → mono strip → "Audio Mixer Out" | Five minutes, 14.5 million frames, no gap and no skip. The mix sits 3.0 dB below the input on both sides, as the pan law says. The HAL measures the microphone's clock at **+6.4 ppm** against the virtual device (5.7–7.4 over the run): one frame gained about every 3 s. At that rate the FIFO would be trimmed roughly every 20 minutes — calculated, not observed |
+| **Through the real HAL and the installed driver** (`make test-e2e`): 24 routing cases with the 8-channel test source, recorded from "Brooky Out" | All pass: the expected channel on each side, every frame in order, about 96,000 frames per case. A deliberately wrong expectation fails |
+| Real device: MacBook Air microphone → mono strip → "Brooky Out" | Five minutes, 14.5 million frames, no gap and no skip. The mix sits 3.0 dB below the input on both sides, as the pan law says. The HAL measures the microphone's clock at **+6.4 ppm** against the virtual device (5.7–7.4 over the run): one frame gained about every 3 s. At that rate the FIFO would be trimmed roughly every 20 minutes — calculated, not observed |
 | Refusals | A 44.1 kHz device, the mixer's own output as input, and a strip beyond the device's channels are each rejected with an explanation |
 
 ### Still to check
@@ -283,7 +287,7 @@ What comes out is measured, not just counted: a sine is fitted to stretches of t
 | The master misses one block / is held up for 100 ms | One block: worked off through the ratio, no skip. 100 ms: the excess is skipped at once, exactly once |
 | A device 0.5 % off its nominal rate | Correction stops at its limit, the excess is skipped now and then and counted; nothing breaks |
 | **Two simulated hours** (`make test-engine-long`), two devices, 48 kHz at +37 ppm and 44.1 kHz at −61 ppm, callbacks up to 200 µs late | 347 and 319 million frames captured; **no gap, no skip, nothing dropped**. The cushions never moved by more than about 10 frames, which is the lateness of the callbacks themselves |
-| **Through the real HAL and the installed driver** (`make test-e2e`), 33 cases | All pass. The 24 routing cases of stage 2 are still bit-exact. Tone sources at 16, 44.1, 48, 88.2, 96 and 192 kHz arrive at "Audio Mixer Out" at 997 and 1499 Hz (within 4 ppm in the first seconds after starting) with a residual below −110 dB, sides kept apart or swapped as asked. A coded source and a resampled tone in one mix: the coded side is still bit-exact |
+| **Through the real HAL and the installed driver** (`make test-e2e`), 33 cases | All pass. The 24 routing cases of stage 2 are still bit-exact. Tone sources at 16, 44.1, 48, 88.2, 96 and 192 kHz arrive at "Brooky Out" at 997 and 1499 Hz (within 4 ppm in the first seconds after starting) with a residual below −110 dB, sides kept apart or swapped as asked. A coded source and a resampled tone in one mix: the coded side is still bit-exact |
 | **Two real devices at once**: MacBook Air microphone (48 kHz) and a virtual device at 44.1 kHz | Six minutes, 18.4 and 16.9 million frames captured: **no gap, no skip, nothing dropped**. The engine learned the microphone's clock as **+5.8 ppm** against the virtual device; the HAL, measuring independently, reports +5.8 as well (5.80 and 5.85 averaged over the last two minutes). Once learned, the distance from the intended cushion, sampled every second, stayed between −2.3 and +1.2 frames, and never moved by more than 4.3 frames within a second. The virtual 44.1 kHz device shares the Mac's clock and reads 0.0 ppm. The mixer used about 1.4 % of one core. At this drift a stage 2 engine would reach its first skip after about 22 minutes, so this run is too short to show the difference on its own; the two simulated hours do |
 
 ### Limits and things left for later
@@ -322,8 +326,8 @@ How long the way through the computer is depends on when the HAL hands over a re
 
 | Device | Safety offset in / out | Recorded block starts before "now" by | Block to play starts after "now" by |
 |---|---|---|---|
-| Audio Mixer Sink | 0 / 0 | — | 512 |
-| Audio Mixer Out | 0 / 0 | 512 | — |
+| Brooky Sink | 0 / 0 | — | 512 |
+| Brooky Out | 0 / 0 | 512 | — |
 | MacBook Air microphone | 50 / — | 562 | — |
 | MacBook Air speakers | — / 73 | — | 585 |
 
@@ -343,8 +347,8 @@ So a recorded block is handed over when it is complete (its end is one safety of
 | Nothing comes back: silence, or noise only | Reported as not heard; no number is invented |
 | **Loop through the engine, same device**, buffers of 64, 256 and 1024 frames, 37 frames of "cable" | 3.438, 11.438 and 43.438 ms: exactly two buffers plus the cable |
 | **Loop through the engine, another device**, three combinations of buffer sizes | Equals the engine's stated cushion plus one buffer plus the cable, within one frame |
-| **Through the real HAL and the installed driver** (`make test-e2e`), 39 cases | All pass. The Monitor bus is pointed at the hidden sink, so nothing is heard: a 44.1 kHz tone with `send=off` arrives at "Audio Mixer Out" at exactly 997 / 1499 Hz with a residual of −118 dB; with one strip `mon=off` and the other `send=off`, each side carries the tone of its own bus; with both off, silence |
-| **Loop measured through the driver** (`mixer loop`, sink → "Audio Mixer Out" → engine) | All six sweeps found, agreeing within 0.01 ms: **19.35 ms** with 256-frame buffers, where the session expects 19.3 (14.0 for the cushion, 5.3 for the one buffer); **7.35 ms** with 64-frame buffers, expected 7.3 |
+| **Through the real HAL and the installed driver** (`make test-e2e`), 39 cases | All pass. The Monitor bus is pointed at the hidden sink, so nothing is heard: a 44.1 kHz tone with `send=off` arrives at "Brooky Out" at exactly 997 / 1499 Hz with a residual of −118 dB; with one strip `mon=off` and the other `send=off`, each side carries the tone of its own bus; with both off, silence |
+| **Loop measured through the driver** (`mixer loop`, sink → "Brooky Out" → engine) | All six sweeps found, agreeing within 0.01 ms: **19.35 ms** with 256-frame buffers, where the session expects 19.3 (14.0 for the cushion, 5.3 for the one buffer); **7.35 ms** with 64-frame buffers, expected 7.3 |
 | The same with a tone source and no way back | "None of the test sounds came back", exit status 1 |
 | **Monitor bus on real speakers** (MacBook Air speakers as master; MacBook microphone, a virtual device at 44.1 kHz and a tone source; every strip `mon=off`, so the speakers play digital silence), 150 s | No gap, no skip, nothing dropped on either bus. The speakers run 6.4 ppm apart from the system clock: the engine learned −6.3 to −6.6 ppm for the two sources on that clock, the HAL says −6.4. The microphone shares the speakers' clock: 0.0 and 0.0. Once learned, the distance from the cushion read within 1.1 frames every second and never moved beyond 2.5 |
 | Real microphone, cycle times from the HAL instead of a clock read in the callback | The furthest the distance from the cushion gets within a second: 0.7 frames on average and 2.3 at worst over 90 s; in the stage 3 run it was 1.5 and 4.3. In the end-to-end test the monitored tone, whose source and master run on different threads, went from up to 16 ppm off pitch in its first seconds to 0.00 |
@@ -374,17 +378,17 @@ So a recorded block is handed over when it is complete (its end is one safety of
 - **Live control in the engine.** A strip's gain, pan or balance, mute, its Send and Monitor levels and on/off, its channels, and the set of strips itself can all change while audio runs. Each bus's `Mixer` has 64 strip slots. The app's thread fills a spare copy of the whole table and swaps it in; the audio thread takes the newest copy at its next block. Neither side waits for the other, locks or allocates (a triple buffer of fixed tables).
 - **Ramps instead of steps.** Every change reaches its new gains in a straight line over 10 ms (480 frames at 48 kHz, scaled to each bus's rate), so nothing clicks. A strip that is muted, switched off or removed fades out and then leaves the mix entirely; a new strip fades in; a strip whose channels change fades out on the old ones and in on the new ones, never playing both. When a ramp ends the gains are exactly the values asked for, so a stereo strip at unity is bit for bit again.
 - **`Session`** — `addStrip`, `setStrip`, `removeStrip`, by strip id, reaching both buses. Devices still cannot change while running: another set of inputs or another monitor device means a new session.
-- **A C interface for the app** (`Engine/Bridge/AudioMixerEngine.h`): list devices, the driver's state, build a session from inputs, strips and a monitor device, start and stop it, change strips, read meters (input channels, both mixes), per-input status (running, gaps, skips, learned and HAL drift, latency) and the session's problem. Plain C, so Swift imports it through a module map with no C++ interoperability settings; under 300 lines that only translate types and turn exceptions into messages.
-- **The app** (`App/`), SwiftUI, macOS 14+, universal. Built by `make app` (part of `make`) with `swiftc` directly: the engine and the bridge go into a static library, the Swift sources are compiled once per architecture against it, then `lipo`, the bundle, `Info.plist` filled in from `App/AudioMixer.xcconfig`, and an ad-hoc signature with the hardened runtime and the audio-input entitlement. No third-party tools.
-  - Input devices in a sidebar, each added with one click; "Audio Mixer Out" itself is never offered as an input.
+- **A C interface for the app** (`Engine/Bridge/BrookyEngine.h`): list devices, the driver's state, build a session from inputs, strips and a monitor device, start and stop it, change strips, read meters (input channels, both mixes), per-input status (running, gaps, skips, learned and HAL drift, latency) and the session's problem. Plain C, so Swift imports it through a module map with no C++ interoperability settings; under 300 lines that only translate types and turn exceptions into messages.
+- **The app** (`App/`), SwiftUI, macOS 14+, universal. Built by `make app` (part of `make`) with `swiftc` directly: the engine and the bridge go into a static library, the Swift sources are compiled once per architecture against it, then `lipo`, the bundle, `Info.plist` filled in from `App/Brooky.xcconfig`, and an ad-hoc signature with the hardened runtime and the audio-input entitlement. No third-party tools.
+  - Input devices in a sidebar, each added with one click; "Brooky Out" itself is never offered as an input.
   - Per input: a level meter for every channel, its strips, and while running how it keeps up with each bus (learned drift, latency, gaps and skips).
   - Per strip: mono or stereo, channel pickers, gain, pan (mono) or balance (stereo), mute, and Send and Monitor each with on/off and a level. Changes go to the running engine as they are made.
-  - The two buses at the bottom: Send to "Audio Mixer Out" and Monitor with a device picker, each with stereo meters.
+  - The two buses at the bottom: Send to "Brooky Out" and Monitor with a device picker, each with stereo meters.
   - Start and stop in the toolbar. Microphone permission is asked for at the first start, not at launch; when it is refused, the app says so and opens the right page of System Settings.
   - Warnings: the driver missing, or a different build from the one this app was made with; the session's problem text when a device goes away or changes its rate, with Start Again.
   - Settings are kept by device UID (design §6); the built-in microphone starts out of the monitor mix, where it would feed back through the built-in speakers.
   - For development: `--args -ShowTestDevices YES` offers a test tone as an input and the driver's hidden sink as a silent monitor; `--args -SnapshotPath FILE.png` keeps a picture of the window in a file.
-- **An Xcode project** (`App/AudioMixer.xcodeproj`) for working on the app with SwiftUI previews and the debugger. It builds the same files as `make app` — the Swift sources, the engine and the bridge, all in one target — from folders Xcode follows by itself, so a new source file needs no change to the project. Name, bundle ID, version, signing and compiler settings are in `App/AudioMixer.xcconfig`, which the Makefile reads too, so the two builds cannot drift apart; `App/Info.plist` uses Xcode's `$(SETTING)` placeholders, filled in the same way by both.
+- **An Xcode project** (`App/Brooky.xcodeproj`) for working on the app with SwiftUI previews and the debugger. It builds the same files as `make app` — the Swift sources, the engine and the bridge, all in one target — from folders Xcode follows by itself, so a new source file needs no change to the project. Name, bundle ID, version, signing and compiler settings are in `App/Brooky.xcconfig`, which the Makefile reads too, so the two builds cannot drift apart; `App/Info.plist` uses Xcode's `$(SETTING)` placeholders, filled in the same way by both.
   - Previews of the whole window (mixing, empty, driver missing, a device gone), an input, a strip and the meters. They run on made-up devices and levels (`PreviewSamples.swift`, `MixerModel.preview`) and never touch Core Audio. All of it is under `#if DEBUG`, so the app `make` builds has none of it.
   - The shared scheme has two arguments to switch on: `-ShowTestDevices YES`, and `-PreviewData YES`, which opens the Debug app on the previews' made-up mix.
 
@@ -403,11 +407,11 @@ So a recorded block is handed over when it is complete (its end is one safety of
 | A control thread changing four strips as fast as it can while the master thread renders 60 000 blocks of random size | Every frame finite and in bounds; no data race under ThreadSanitizer; once the changes stop, the remaining unity strip is bit-exact frame for frame |
 | Existing tests and tools | Unchanged results; `mixer` builds and behaves as before |
 | **Through the C interface on the real HAL**, a 44.1 kHz test tone, the monitor on the hidden sink so nothing is heard | Each change shows in both buses' meters to 0.01 dB: −20 dB, mute (silence), unmute, Send off (Send silent, Monitor unchanged), Monitor −12 dB (exactly 12 dB under Send), balance hard left (right silent), strip removed (both silent), a mono strip added on channel 2 hard right. No gap, no skip. Bad channel and bad id refused with a message |
-| The same, recorded from "Audio Mixer Out" by `probe --tone` | 0.00 dB before, **−20.00 dB** after the live change; pitch exact, residual −118 / −128 dB both times |
+| The same, recorded from "Brooky Out" by `probe --tone` | 0.00 dB before, **−20.00 dB** after the live change; pitch exact, residual −118 / −128 dB both times |
 | Through the C interface with the **MacBook Air microphone** | Room sound on the meters; every change above shows in both buses the same way; no gap, no skip |
-| **The app driven by hand** with the MacBook Air microphone, the monitor set to None so nothing could be heard | The microphone added from the sidebar, Start, the microphone prompt answered with Allow: "Mixing into Audio Mixer Out", the input meter and both Send meters following the room, Send at 48 kHz with a 256-frame buffer, learned drift +5…+6 ppm, 14.0 ms. Gain moved live to −21.6 dB: the input meter unchanged, the Send meters about 25 dB lower on the −60…0 dB scale (room sound, so read by eye). Mute: the Send meters empty while the input meter kept moving. Unmuted and back to 0 dB: the Send meters back where they were. No gap or skip shown at any point. Stop |
+| **The app driven by hand** with the MacBook Air microphone, the monitor set to None so nothing could be heard | The microphone added from the sidebar, Start, the microphone prompt answered with Allow: "Mixing into Brooky Out", the input meter and both Send meters following the room, Send at 48 kHz with a 256-frame buffer, learned drift +5…+6 ppm, 14.0 ms. Gain moved live to −21.6 dB: the input meter unchanged, the Send meters about 25 dB lower on the −60…0 dB scale (room sound, so read by eye). Mute: the Send meters empty while the input meter kept moving. Unmuted and back to 0 dB: the Send meters back where they were. No gap or skip shown at any point. Stop |
 | The Xcode project (`make xcode`, Debug, previews compiled in) | Builds with no warnings; all engine sources, the bridge and the Swift files are compiled, the module map is not copied into the bundle; `Info.plist` and the entitlements match `make app`'s; signed ad hoc — without the hardened runtime, which Xcode drops from ad-hoc signatures (with a team set it stays; `make app` always has it). Opened with `-PreviewData YES`, the window shows the previews' made-up mix: two inputs with their strips, channel meters, drift and latency, both buses' meters. `make app` still builds, with none of the preview code |
-| The app builds universal (`make app`), launches, lists the devices | Window checked from its own snapshot: input devices in the sidebar (the microphone, the Loopback device, the test tone with `-ShowTestDevices`), "Audio Mixer Out" left out, and the Send/Monitor bar |
+| The app builds universal (`make app`), launches, lists the devices | Window checked from its own snapshot: input devices in the sidebar (the microphone, the Loopback device, the test tone with `-ShowTestDevices`), "Brooky Out" left out, and the Send/Monitor bar |
 | The driver's version as the app sees it | First wrong: the app warned "out of date" even with the current driver installed. The driver reported its version as `kAudioObjectPropertyFirmwareVersion`, which the fake host in `hal-harness` answers but the real HAL never passes on from a plug-in (no device on the machine has it). Now a custom property (`'amvr'`, listed in `kAudioObjectPropertyCustomPropertyInfoList` as a CFString), checked by `hal-harness` (612 checks). After `make install-driver`: `mixer devices` and the app read "0.1.0", and the warning is gone |
 
 The driver-version check above is the other bug found by looking at the real thing. The window snapshot found one before anyone saw it: a banner's text asked for its full height at any width, so SwiftUI computed a window over 2000 points tall and pushed the banner and the bottom bar out of sight. Fixed.
@@ -429,6 +433,53 @@ The driver-version check above is the other bug found by looking at the real thi
 - **Meters show peaks per input channel and per bus**, not per strip.
 - The app is a window; closing it quits and stops mixing.
 
+## Stage 5. The app — second part: the console (December 2026)
+
+**Goal:** a look worth building on before more features arrive: a window laid out like a mixing desk, with faders, knobs and meters, in light and dark; a small mixer in the menu bar; and the headphone mix as something to turn on, not something everyone has to deal with.
+
+Three directions were drawn first as mockups (a dark studio console, a light "one mix at a time" view, a menu-bar mixer), after looking at how existing mixer apps lay out per-channel mixes and monitor sends. The console became the window and the menu-bar mixer its companion. The drawings are original; no other app's look was copied.
+
+### What was built
+
+- **The window as a console** (`ContentView.swift`, `StripView.swift`, `MixesPanel.swift`). Strips stand side by side, grouped under their input device; the mixes are on the right.
+  - Per input: a health dot (green while it keeps up, yellow after a gap or skip, grey while waiting, red when unplugged) with drift and latency in its tooltip, a thin meter for every channel, and a menu to add a strip or remove the input.
+  - Per strip: a colour along the top, a name (double-click to rename; it shows the channels until named), the channels as a menu (any channel mono, any neighbouring pair stereo), a pan or balance knob, mute, and a fader from −60 to +12 dB with the scale beside it and a meter. With the headphone mix on, two knobs and two buttons more: how much of the strip goes into each mix, and whether it goes at all.
+  - The mixes: Call (to "Brooky Out") and Ears (to a chosen output), each with its own fader and stereo meter, and the latency into each.
+  - The toolbar: a status pill (rate, buffer, dropouts), Add Input and Start/Stop.
+- **The headphone mix is optional** (the Headphone mix switch). Off, the app makes only the mix for the call: one fader per strip, no second set of controls. On, it picks the output last used, or else the first one that is not the Mac's own (headphones are likelier on an interface, and the Mac's speakers sit next to its microphone).
+- **A level for each mix.** The engine has no master level; the app adds a mix's level to every strip's level for that mix, which reaches the engine through the same live strip changes, so it moves in the same 10 ms ramps.
+- **Strip meters**: the strip's channels as the input meters see them, plus its gain; silent when muted. Pan and the mixes' levels are left out, so the meter shows what the fader does.
+- **The controls** (`Controls.swift`): knobs and faders are dragged up and down from where they are, never jumping to the click; double-click resets (0 dB, centre); the arrow keys move them when focused; VoiceOver can adjust them. Faders and meters share one scale that gives the top 38 % to −10…+12 dB, as desks do.
+- **The menu bar mixer** (`MenuBarMixer.swift`): a row per strip with its meter, mute and its levels as sliders (Call and Ears with the headphone mix on, one level without), Start/Stop, the headphone switch, Add Input and Open Full Mixer. Closing the window no longer quits: mixing goes on, and the menu bar brings the window back or quits.
+- **Light and dark themes** (`Theme.swift`): every colour has both shades; the app follows the Mac unless View › Appearance says Light or Dark. The mixes' orange and blue are darker in the light theme so their text still reads on white.
+- **A name and an icon.** The project is now Brooky: the app, the driver (`Brooky.driver`), the input apps see ("Brooky Out") and the bundle IDs. `make install-driver` removes the old `AudioMixer.driver`, so the two never publish devices side by side. The icon is a knob: a level ring open at the bottom, its filled part in the Call orange, and a sound wave in the Ears cyan across the knob. The menu bar has the same picture as a one-colour template image drawn in code (`MenuBarGlyph.swift`), so macOS tints it for any menu bar.
+- For development: `-PreviewEars NO` opens the made-up mix without the headphone mix, `-PreviewMenuBar YES` shows the menu bar mixer in the window (for snapshots), `-Appearance light|dark` picks the theme.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `make app`, `make xcode` | Build with no warnings; the release app has none of the preview code and keeps the hardened runtime |
+| Engine tests and `hal-harness` | 441 and 612 checks pass; the engine is unchanged |
+| Snapshots on the made-up mix: headphone mix on and off, the menu bar mixer, light and dark | As drawn. Two faults found and fixed: the first strip's name field took the keyboard at launch and showed selected (now a label, renamed on double-click), and an input's heading pushed the Add column away (each input now as wide as it needs) |
+| Fader, knob, mute and the headphone switch driven with the mouse (computer use) on the made-up mix | Fader to +10.2 dB, a Call knob to −17.2 dB, Mute, headphone mix off and back on: each as expected. A fader cap near the top overlapped the Mute button above it; the scale now leaves half a cap of room at each end |
+| The rename and the icon | `make`, `make test` and `make xcode` pass with no warnings; both app bundles carry `AppIcon.icns` and `CFBundleIconFile`, the driver's `Info.plist` names `Brooky_Create`. Checked by eye at 128, 64, 32 and 16 px: the ring and the wave still read at 16; the menu bar glyph in black and white at 1×, 2× and 4×; the menu bar mixer's header shows the icon |
+| **Real mixing** with the test tone, headphone mix off so nothing was heard | Test Tone added from the Add Input menu, Start: "Mixing · 48 kHz · buffer 256 · no dropouts", strip and Call meters moving. The Call fader dragged to −23.8 dB: the Call meter fell by about as much, the strip meter stayed where it was. Stop |
+
+### Not checked
+
+- **The new driver installed** (`make install-driver` with the old one still there), and how macOS 26 shows an icon made as an `.icns` rather than with Icon Composer.
+- **The menu bar itself**: the mixer was looked at in a window (`-PreviewMenuBar`), not opened from the menu bar; reopening the window from it, and Quit, were not tried.
+- **A real input through the new window** (microphone, HX Stomp) and the Ears mix on real headphones; renaming a strip, the channel menu and the monitor menu by hand.
+- **VoiceOver and keyboard use** of the knobs and faders: written for, not tried.
+- Narrow windows and many strips (the strips scroll sideways; not looked at with more than four).
+
+### Limits
+
+- Stereo strips are offered only on neighbouring channels (1–2, 2–3, …), not any two.
+- Turning the headphone mix on or off, or changing its output, restarts mixing: a moment of silence in the call, as any device change.
+- The mixes' levels and the strip names are not saved between launches, like the rest of the settings.
+
 ## Rest of stage 5
 
 From the [design](design.md#7-roadmap), still to do:
@@ -444,4 +495,4 @@ From the [design](design.md#7-roadmap), still to do:
   - A tap runs on its own clock and rate like any device, so the per-input resampler and drift controller follow it as they follow a USB device; to be measured like stage 3 (no growing latency, no drop or repeat).
   - The app's minimum stays macOS 14.0; app and system sound are offered from 14.2 on.
   - Until then the same can be done with a Loopback device added as an ordinary input (not yet tried in the app).
-- Smaller things: running from the menu bar with no window, strip meters, monitor level, and how app updates reach users (design §9).
+- Smaller things: how app updates reach users (design §9), and opening at login so the menu bar mixer is always there.

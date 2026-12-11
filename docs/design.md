@@ -7,7 +7,7 @@ Living document, last updated **December 2026**. Builds on the [research](resear
 1. **A standalone app.** Users install one application. No BlackHole, Loopback or other third-party drivers. No need to disable SIP. Like Loopback: install, enter the administrator password once, grant microphone access — done.
 2. **Stereo and multichannel.** Each device is captured in full, all channels. Any channel or any stereo pair can become a mixer strip. A stereo strip stays stereo all the way to the output.
 3. **Any sample rate.** Devices running at different rates (44.1 / 48 / 96 kHz) and on different physical clocks work together without clicks and without accumulating latency.
-4. **A virtual input** "Audio Mixer Out" (working name) that Zoom, OBS, DAWs and any Core Audio app can select. The receiving app needs no extra permissions.
+4. **A virtual input** "Brooky Out" that Zoom, OBS, DAWs and any Core Audio app can select. The receiving app needs no extra permissions.
 5. **Separate monitoring** to headphones/speakers, independent of what goes to the call.
 
 Non-goals for the first version: effect plug-ins, network transport, Windows/Linux. Capturing an app's or the whole system's sound (process taps) was one at first; it is now planned for stage 5 ([roadmap](roadmap.md#rest-of-stage-5)).
@@ -95,7 +95,7 @@ flowchart LR
       Mon --> OutM[headphones' output]
     end
     subgraph drv [Driver in coreaudiod]
-      Hidden[hidden output] --> DRing[ring] --> VIn[virtual input<br/>Audio Mixer Out]
+      Hidden[hidden output] --> DRing[ring] --> VIn[virtual input<br/>Brooky Out]
     end
     HX --> CapHX
     Mic --> CapMic
@@ -255,7 +255,7 @@ What the user sees:
 1. Installs the app (DMG, drag to Applications).
 2. On first launch, an "Install audio device" banner and **one** administrator password prompt.
 3. Microphone access permission (to capture the HX and the microphone).
-4. Selects "Audio Mixer Out" in Zoom. Zoom needs no extra permissions — to Zoom it is a regular microphone.
+4. Selects "Brooky Out" in Zoom. Zoom needs no extra permissions — to Zoom it is a regular microphone.
 
 What the installer does (the OpenConnct and Splitwave scheme, both via `osascript … with administrator privileges`):
 
@@ -285,7 +285,7 @@ For development the same holds already: `make install-driver` replaces an instal
 
 **Dynamic devices without a password.** Splitwave keeps the list of virtual devices in a root-owned configuration file that the driver reads: adding a device needs neither a password nor a `coreaudiod` restart. Not needed for v1 with one fixed stereo input, but worth planning for a multichannel DAW output.
 
-**Signing.** Apple does not publish explicit signing requirements for HAL plug-ins, and reports differ (OpenConnct states that a plug-in without Developer ID is silently not loaded). Verified in stage 1.1 on macOS 15.8.3 (Apple Silicon): a locally built, **ad-hoc signed** driver with the hardened runtime, installed into `/Library/Audio/Plug-Ins/HAL`, **is loaded** by `coreaudiod` in its own helper process ("Core Audio Driver (AudioMixer.driver)"), even though Gatekeeper (`spctl`) rejects the bundle. The device appears system-wide and runs I/O at 48 kHz. So development needs no paid Apple account.
+**Signing.** Apple does not publish explicit signing requirements for HAL plug-ins, and reports differ (OpenConnct states that a plug-in without Developer ID is silently not loaded). Verified in stage 1.1 on macOS 15.8.3 (Apple Silicon): a locally built, **ad-hoc signed** driver with the hardened runtime, installed into `/Library/Audio/Plug-Ins/HAL`, **is loaded** by `coreaudiod` in its own helper process ("Core Audio Driver (Brooky.driver)"), even though Gatekeeper (`spctl`) rejects the bundle. The device appears system-wide and runs I/O at 48 kHz. So development needs no paid Apple account.
 
 Not verified: a downloaded, quarantined ad-hoc bundle on another machine, and other macOS versions. Releases are still signed with Developer ID and notarized, so that users never depend on this.
 
@@ -310,7 +310,7 @@ Session     rate, master clock, strips, preset
 - A mono strip is placed with a constant-power pan: at the centre it is 3 dB down in both sides (so its loudness does not change as it moves), and at either end it is at full level in one side and absent from the other.
 - A stereo strip has balance instead of pan: at the centre both sides pass at full level, untouched; off centre the opposite side is turned down. Its two sides are never blended.
 - Everything is stored by device UID, not by `AudioObjectID` or name.
-- In the app (`App/Sources/Model.swift`) an input is a device UID with its strips; a strip has kind, channels, gain, pan, mute and a level and on/off per bus. Solo, the session rate and master-clock choice are not there yet. The session the engine runs is built from this model, and every later change of a strip is passed to it live.
+- In the app (`App/Sources/Model.swift`) an input is a device UID with its strips; a strip has a name, kind, channels, gain, pan, mute and a level and on/off per bus. Each bus has its own level too, which the app adds to every strip's level for that bus (the engine has no master level). No monitor device means no Monitor bus at all: the app then makes only the Send mix. Solo, the session rate and master-clock choice are not there yet. The session the engine runs is built from this model, and every later change of a strip or a bus level is passed to it live.
 
 ## 7. Roadmap
 
@@ -334,7 +334,7 @@ Stages 0–4 and the first part of stage 5 are detailed in the [roadmap](roadmap
 - **Pan law: −3 dB constant power** for mono strips; balance for stereo strips (§6).
 - **Updates never need manual steps** (§5): the driver is versioned separately and replaced in place with one password, at a moment the user chooses.
 - **Every device is resampled to the master clock** by its own windowed-sinc resampler under a PI controller (§4, "As built"). Nothing is dropped or repeated to stay in step; that happens only as a counted fallback when a device stalls.
-- **The app is built by the Makefile with `swiftc`**, like everything else: no XcodeGen, no SwiftPM. The engine goes into a static library; the Swift sources are compiled per architecture against it and joined with `lipo`; the bundle is assembled and signed by the same Makefile. `make` builds everything from the command line. **An Xcode project sits next to it** (`App/AudioMixer.xcodeproj`) for SwiftUI previews and the debugger. It follows the source folders by itself, so it lists no files, and its settings are in `App/AudioMixer.xcconfig`, which the Makefile reads for the app's name, bundle ID and version: one place for each value, and two builds of the same files.
+- **The app is built by the Makefile with `swiftc`**, like everything else: no XcodeGen, no SwiftPM. The engine goes into a static library; the Swift sources are compiled per architecture against it and joined with `lipo`; the bundle is assembled and signed by the same Makefile. `make` builds everything from the command line. **An Xcode project sits next to it** (`App/Brooky.xcodeproj`) for SwiftUI previews and the debugger. It follows the source folders by itself, so it lists no files, and its settings are in `App/Brooky.xcconfig`, which the Makefile reads for the app's name, bundle ID and version: one place for each value, and two builds of the same files.
 - **The app reaches the engine through a plain C interface** (§3), not Swift's C++ interoperability.
 - **Each bus is paced by the device it plays to** (§4, "Monitoring as built"): Send by the virtual device, Monitor by the headphones or speakers. Inputs are followed once per bus. An input on the monitor device itself is passed to the monitor without a cushion.
 

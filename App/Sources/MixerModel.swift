@@ -5,7 +5,7 @@
 
 import AVFoundation
 import AppKit
-import AudioMixerEngine
+import BrookyEngine
 import Foundation
 import Observation
 
@@ -56,6 +56,9 @@ final class MixerModel {
     // What the user set up.
     var inputs: [InputSettings] = [] { didSet { reconcile() } }
     var monitorUID: String? { didSet { if monitorUID != oldValue { reconcile() } } }
+    /// Each bus's own level, on top of every strip's.
+    var sendLevelDb: Float = 0 { didSet { if sendLevelDb != oldValue { reconcile() } } }
+    var monitorLevelDb: Float = 0 { didSet { if monitorLevelDb != oldValue { reconcile() } } }
 
     // What the app sees.
     private(set) var devices: [AudioDevice] = []
@@ -72,7 +75,7 @@ final class MixerModel {
     private(set) var monitorBus: BusInfo?
     let meters = Meters()
 
-    /// `defaults write io.github.joeyave.audiomixer ShowTestDevices -bool YES`,
+    /// `defaults write io.github.joeyave.brooky ShowTestDevices -bool YES`,
     /// or `--args -ShowTestDevices YES` when opening the app: offers a test
     /// tone as an input and the driver's hidden sink as a silent monitor.
     let showTestDevices = UserDefaults.standard.bool(forKey: "ShowTestDevices")
@@ -82,6 +85,10 @@ final class MixerModel {
     @ObservationIgnored private var sessionMonitor: String?
     /// Strip settings as the engine has them, by the strip's id in the app.
     @ObservationIgnored private var applied: [UUID: (engineID: UInt32, input: Int, strip: StripSettings)] = [:]
+    /// The bus levels the engine's strips were given.
+    @ObservationIgnored private var appliedLevels: (send: Float, monitor: Float) = (0, 0)
+    /// The monitor device last used, for turning the headphone mix back on.
+    @ObservationIgnored private var lastMonitorUID: String?
     @ObservationIgnored private var meterTask: Task<Void, Never>?
     @ObservationIgnored private var deviceTask: Task<Void, Never>?
 
@@ -122,11 +129,35 @@ final class MixerModel {
     var outputDevices: [AudioDevice] {
         var list = devices.filter { $0.outputChannels > 0 }
         if showTestDevices {
-            list.append(AudioDevice(uid: Engine.sinkUID, name: "Audio Mixer Sink (silent, for tests)", inputChannels: 0,
+            list.append(AudioDevice(uid: Engine.sinkUID, name: "Brooky Sink (silent, for tests)", inputChannels: 0,
                                     outputChannels: 2, sampleRate: 48_000, transport: "virtual", isBuiltIn: false,
                                     isMixerOutput: false))
         }
         return list
+    }
+
+    // MARK: The headphone mix
+
+    /// Whether there is a headphone mix (the monitor bus) at all. Without it
+    /// the app makes only the mix that goes to the call.
+    var earsOn: Bool { monitorUID != nil }
+
+    func setEars(_ on: Bool) {
+        if on {
+            guard monitorUID == nil else { return }
+            monitorUID = lastMonitorUID.flatMap { uid in outputDevices.contains { $0.uid == uid } ? uid : nil }
+                ?? defaultMonitorUID
+        } else if let uid = monitorUID {
+            lastMonitorUID = uid
+            monitorUID = nil
+        }
+    }
+
+    /// Headphones are more likely on an audio interface than on the Mac,
+    /// whose speakers sit next to its microphone: prefer an outside device.
+    private var defaultMonitorUID: String? {
+        let real = outputDevices.filter { !$0.isMixerOutput && $0.uid != Engine.sinkUID }
+        return (real.first { !$0.isBuiltIn && $0.transport != "virtual" } ?? real.first)?.uid
     }
 
     func isConnected(_ input: InputSettings) -> Bool {
@@ -176,7 +207,7 @@ final class MixerModel {
             }
             microphone = MicrophoneAccess.current
             if microphone != .granted {
-                error = "Audio Mixer may not use the microphone, so it would only record silence. "
+                error = "Brooky may not use the microphone, so it would only record silence. "
                     + "Allow it in System Settings › Privacy & Security › Microphone."
                 return
             }
@@ -188,7 +219,8 @@ final class MixerModel {
             for (index, input) in inputs.enumerated() {
                 for strip in input.strips {
                     ids[strip.id] = (UInt32(strips.count), index, strip)
-                    strips.append(strip.engineStrip(input: index))
+                    strips.append(strip.engineStrip(input: index, sendLevelDb: sendLevelDb,
+                                                    monitorLevelDb: monitorLevelDb))
                 }
             }
             let made = try EngineSession(inputs: inputs.map(\.engineInput), strips: strips, monitorUID: monitorUID)
@@ -197,6 +229,7 @@ final class MixerModel {
             sessionInputs = inputs.map(\.uid)
             sessionMonitor = monitorUID
             applied = ids
+            appliedLevels = (sendLevelDb, monitorLevelDb)
             sendBus = BusInfo(rate: made.rate(.send), bufferFrames: made.bufferFrames(.send))
             monitorBus = made.monitoring ? BusInfo(rate: made.rate(.monitor), bufferFrames: made.bufferFrames(.monitor)) : nil
             running = true
@@ -236,16 +269,20 @@ final class MixerModel {
             return
         }
         var present = Set<UUID>()
+        let levelsChanged = appliedLevels != (sendLevelDb, monitorLevelDb)
+        appliedLevels = (sendLevelDb, monitorLevelDb)
         do {
             for (index, input) in inputs.enumerated() {
                 for strip in input.strips {
                     present.insert(strip.id)
+                    let engineStrip = strip.engineStrip(input: index, sendLevelDb: sendLevelDb,
+                                                        monitorLevelDb: monitorLevelDb)
                     if let known = applied[strip.id] {
-                        guard known.strip != strip else { continue }
-                        try session.setStrip(known.engineID, strip.engineStrip(input: index))
+                        guard known.strip != strip || levelsChanged else { continue }
+                        try session.setStrip(known.engineID, engineStrip)
                         applied[strip.id] = (known.engineID, index, strip)
                     } else {
-                        let id = try session.addStrip(strip.engineStrip(input: index))
+                        let id = try session.addStrip(engineStrip)
                         applied[strip.id] = (id, index, strip)
                     }
                 }
@@ -315,6 +352,19 @@ final class MixerModel {
     }
 
     func dismissProblem() { problem = nil }
+
+    /// Gaps and skips of all inputs together: zero while all is well.
+    var dropouts: Int {
+        status.values.reduce(0) { sum, s in
+            sum + [s.send, s.monitor].compactMap { $0 }.reduce(0) { $0 + Int($1.gaps) + Int($1.skips) }
+        }
+    }
+
+    /// The longest way from an input into a bus, in milliseconds.
+    func latency(_ bus: Bus) -> Double? {
+        let all = status.values.compactMap { bus == .send ? $0.send : $0.monitor }.filter(\.running)
+        return all.map(\.latency_ms).max()
+    }
 }
 
 #if DEBUG
@@ -324,11 +374,12 @@ extension MixerModel {
     /// session were going; nothing changes them, and Start or Stop only
     /// switch how the window looks.
     static func preview(inputs: [InputSettings] = InputSettings.previewMix, running: Bool = true,
-                        driver: DriverState = .current, problem: String? = nil,
+                        ears: Bool = true, driver: DriverState = .current, problem: String? = nil,
                         error: String? = nil) -> MixerModel {
         let model = MixerModel(previewDevices: AudioDevice.previewDevices)
         model.inputs = inputs
-        model.monitorUID = AudioDevice.previewHeadphones.uid
+        model.monitorUID = ears ? AudioDevice.previewHeadphones.uid : nil
+        model.monitorLevelDb = -6
         model.driver = driver
         model.problem = problem
         model.error = error
@@ -336,7 +387,7 @@ extension MixerModel {
 
         model.running = true
         model.sendBus = BusInfo(rate: 48_000, bufferFrames: 512)
-        model.monitorBus = BusInfo(rate: 48_000, bufferFrames: 128)
+        model.monitorBus = ears ? BusInfo(rate: 48_000, bufferFrames: 128) : nil
         for (index, input) in inputs.enumerated() {
             model.meters.inputs[input.uid] = (0..<input.channels).map { -9 - Float(7 * $0 + 11 * index) }
             var send = am_input_stats()
@@ -346,7 +397,7 @@ extension MixerModel {
             send.latency_ms = 14.1
             var monitor = send
             monitor.latency_ms = 6.3
-            model.status[input.uid] = InputStatus(send: send, monitor: monitor)
+            model.status[input.uid] = InputStatus(send: send, monitor: ears ? monitor : nil)
         }
         model.meters.send = [-12.5, -14]
         model.meters.monitor = [-15, -16.5]

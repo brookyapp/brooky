@@ -2,7 +2,7 @@
 # End-to-end test through the installed driver and the real HAL:
 #   scripts/test-e2e.sh build/mixer build/probe      (or: make test-e2e)
 #
-# Each case runs the mixer with synthetic sources, records "Audio Mixer Out"
+# Each case runs the mixer with synthetic sources, records "Brooky Out"
 # with `probe` and checks what arrived.
 #
 #   --test-input 8   an 8-channel source of coded samples on the mix's clock.
@@ -13,8 +13,8 @@
 #                    side and that nothing but the tone is there.
 #
 # The Monitor bus is tested without making a sound: it is pointed at the
-# hidden sink, so what it plays arrives at "Audio Mixer Out" as well. The
-# last cases time the loop from the sink back in through "Audio Mixer Out".
+# hidden sink, so what it plays arrives at "Brooky Out" as well. The
+# last cases time the loop from the sink back in through "Brooky Out".
 #
 # Needs the driver installed and microphone access for the app this is started
 # from. Takes about three minutes.
@@ -111,7 +111,7 @@ stop_mixer
 
 # The Monitor bus, played into the hidden sink. A strip that is kept out of
 # what apps record still reaches the monitor, resampled to its clock.
-SINK=AudioMixerSink_UID
+SINK=BrookySink_UID
 start_mixer --test-tone 44100 --strip "stereo:1/2:send=off" --monitor "$SINK"
 expect "monitor only: 44.1 kHz tone, send=off" --tone "997,1499" 3
 stop_mixer
@@ -127,11 +127,11 @@ start_mixer --test-tone 48000 --strip "stereo:1/2:send=off:mon=off" --monitor "$
 expect "send=off and mon=off" --tone "0,0" 2
 stop_mixer
 
-# loop_case LABEL BUFFER   — time the loop sink -> "Audio Mixer Out" -> engine
+# loop_case LABEL BUFFER   — time the loop sink -> "Brooky Out" -> engine
 # and compare it with what the session itself expects.
 loop_case() {
     local label="$1" buffer="$2" output expected measured
-    output="$("$MIXER" loop --input AudioMixerOut_UID --monitor "$SINK" --buffer "$buffer" 2>&1)"
+    output="$("$MIXER" loop --input BrookyOut_UID --monitor "$SINK" --buffer "$buffer" 2>&1)"
     local status=$?
     expected="$(sed -n 's/.*about \([0-9.]*\) ms from sound in.*/\1/p' <<<"$output")"
     measured="$(sed -n 's/^loop: *\([0-9.]*\) ms from the monitor output.*/\1/p' <<<"$output")"

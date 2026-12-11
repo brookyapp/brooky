@@ -1,6 +1,6 @@
 #!/bin/bash
 # Installs a locally built driver for development. Run as root:
-#   sudo scripts/install-driver-dev.sh build/AudioMixer.driver
+#   sudo scripts/install-driver-dev.sh build/Brooky.driver
 #
 # Copies the bundle into /Library/Audio/Plug-Ins/HAL next to any old copy,
 # swaps it in with a rename, then restarts coreaudiod so it loads the new one.
@@ -40,6 +40,15 @@ if [[ -e "$HAL_DIR/$NAME" ]]; then
 fi
 mv "$STAGE" "$HAL_DIR/$NAME"
 rm -rf "$OLD"
+
+# The driver was called AudioMixer.driver before the project became Brooky.
+# Left in place it would publish a second pair of devices.
+for former in AudioMixer.driver; do
+    if [[ "$former" != "$NAME" && -e "$HAL_DIR/$former" ]]; then
+        rm -rf "$HAL_DIR/$former"
+        echo "removed the former $HAL_DIR/$former"
+    fi
+done
 
 # `launchctl kickstart` of coreaudiod is refused since macOS 14.4; launchd
 # restarts it immediately after it is killed.

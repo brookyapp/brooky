@@ -1,9 +1,9 @@
-// plugin.c — Audio Mixer AudioServerPlugIn.
+// plugin.c — Brooky AudioServerPlugIn.
 //
 // Publishes two 2-channel, 48 kHz devices:
 //
-//   "Audio Mixer Out"   visible input   what Zoom, OBS and DAWs select
-//   "Audio Mixer Sink"  hidden output   what the Audio Mixer app renders into
+//   "Brooky Out"   visible input   what Zoom, OBS and DAWs select
+//   "Brooky Sink"  hidden output   what the Brooky app renders into
 //
 // The sink is hidden so that nobody can pick it as their speakers. Hidden
 // devices are not listed by the HAL and cannot become a default device; the
@@ -512,9 +512,9 @@ static AudioServerPlugInDriverRef gDriverRef = &gInterfacePtr;
 #pragma mark - Factory
 
 __attribute__((visibility("default")))
-void* AudioMixer_Create(CFAllocatorRef inAllocator, CFUUIDRef inRequestedTypeUUID);
+void* Brooky_Create(CFAllocatorRef inAllocator, CFUUIDRef inRequestedTypeUUID);
 
-void* AudioMixer_Create(CFAllocatorRef inAllocator, CFUUIDRef inRequestedTypeUUID)
+void* Brooky_Create(CFAllocatorRef inAllocator, CFUUIDRef inRequestedTypeUUID)
 {
     (void)inAllocator;
     if (inRequestedTypeUUID == NULL || !CFEqual(inRequestedTypeUUID, kAudioServerPlugInTypeUUID)) {

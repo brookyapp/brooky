@@ -3,11 +3,13 @@
 // still means the same device after it is unplugged and plugged back in.
 // Channels count from 0 here and from 1 on screen.
 
-import AudioMixerEngine
+import BrookyEngine
 import Foundation
 
 struct StripSettings: Identifiable, Codable, Equatable, Sendable {
     var id = UUID()
+    /// What the user calls it ("Guitar"); empty shows the channels instead.
+    var name = ""
     var stereo: Bool
     var left: Int
     var right: Int
@@ -23,13 +25,22 @@ struct StripSettings: Identifiable, Codable, Equatable, Sendable {
     static func mono(_ channel: Int) -> StripSettings { StripSettings(stereo: false, left: channel, right: channel) }
     static func stereo(_ left: Int, _ right: Int) -> StripSettings { StripSettings(stereo: true, left: left, right: right) }
 
-    /// The strip for the engine, taking its channels from session input `input`.
-    func engineStrip(input: Int) -> am_strip {
+    /// The strip for the engine, taking its channels from session input
+    /// `input`. A bus's own level is added to the strip's level for that bus:
+    /// the engine has no master level, and every level change already moves
+    /// smoothly.
+    func engineStrip(input: Int, sendLevelDb: Float = 0, monitorLevelDb: Float = 0) -> am_strip {
         am_strip(input: UInt32(input), kind: stereo ? AM_STRIP_STEREO : AM_STRIP_MONO,
                  left: UInt32(left), right: UInt32(stereo ? right : left),
                  gain_db: gainDb, pan: pan, mute: mute,
-                 send: send, send_db: sendDb, monitor: monitor, monitor_db: monitorDb)
+                 send: send, send_db: sendDb + sendLevelDb, monitor: monitor, monitor_db: monitorDb + monitorLevelDb)
     }
+
+    /// The channels, as users count them: "1–2" or "3".
+    var channelText: String { stereo ? "\(left + 1)–\(right + 1)" : "\(left + 1)" }
+
+    /// The name to show: the user's, or the channels.
+    var title: String { name.isEmpty ? "Ch \(channelText)" : name }
 
     /// Keeps the channels within a device that has `channels` of them.
     mutating func fit(channels: Int) {

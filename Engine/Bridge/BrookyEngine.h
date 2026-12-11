@@ -1,4 +1,4 @@
-// AudioMixerEngine.h — the engine as a plain C interface, for the app.
+// BrookyEngine.h — the engine as a plain C interface, for the app.
 //
 // Swift imports this header (see module.modulemap); behind it is the C++
 // Session. It is deliberately small: list devices, check the driver, build a
@@ -9,8 +9,8 @@
 // does its audio work on the devices' own IO threads; nothing here waits for
 // them. Text is UTF-8. Channels count from 0.
 
-#ifndef AUDIO_MIXER_ENGINE_H
-#define AUDIO_MIXER_ENGINE_H
+#ifndef BROOKY_ENGINE_H
+#define BROOKY_ENGINE_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -31,7 +31,7 @@ typedef struct {
     uint32_t    output_channels;
     double      sample_rate;
     uint32_t    transport;          // kAudioDeviceTransportType…
-    bool        is_mixer_output;    // "Audio Mixer Out", the driver's own input: never an input to the mix
+    bool        is_mixer_output;    // "Brooky Out", the driver's own input: never an input to the mix
 } am_device;
 
 // Writes up to `capacity` devices and returns how many there are, which can
@@ -51,7 +51,7 @@ typedef enum {
 // predate the version property, and when it is missing.
 am_driver_state am_driver_status(char* version, size_t size);
 const char* am_build_driver_version(void);
-const char* am_virtual_input_name(void);    // "Audio Mixer Out"
+const char* am_virtual_input_name(void);    // "Brooky Out"
 const char* am_sink_uid(void);              // the hidden sink; usable as a silent monitor for tests
 
 // ---- A session ---------------------------------------------------------------

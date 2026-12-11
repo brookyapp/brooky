@@ -1,5 +1,5 @@
-// Lets Swift `import AudioMixerEngine`; see AudioMixerEngine.h.
-module AudioMixerEngine {
-    header "AudioMixerEngine.h"
+// Lets Swift `import BrookyEngine`; see BrookyEngine.h.
+module BrookyEngine {
+    header "BrookyEngine.h"
     export *
 }

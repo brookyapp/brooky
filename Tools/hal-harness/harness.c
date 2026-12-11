@@ -1,7 +1,7 @@
 // harness.c — loads the driver bundle the way coreaudiod does and checks it.
 //
 // Runs without sudo and without installing anything, so it works in CI.
-// Usage: hal-harness path/to/AudioMixer.driver
+// Usage: hal-harness path/to/Brooky.driver
 
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CoreFoundation.h>

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Removes the development driver. Run as root:
-#   sudo scripts/uninstall-driver-dev.sh AudioMixer.driver
+#   sudo scripts/uninstall-driver-dev.sh Brooky.driver
 set -euo pipefail
 
 HAL_DIR="/Library/Audio/Plug-Ins/HAL"
@@ -11,7 +11,7 @@ if [[ "$(id -u)" -ne 0 ]]; then
     exit 1
 fi
 if [[ "$NAME" != *.driver || "$NAME" == */* ]]; then
-    echo "error: expected a bundle name like AudioMixer.driver" >&2
+    echo "error: expected a bundle name like Brooky.driver" >&2
     exit 1
 fi
 

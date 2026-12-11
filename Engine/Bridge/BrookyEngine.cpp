@@ -1,7 +1,7 @@
-// AudioMixerEngine.cpp — the C interface over Session. No logic of its own
+// BrookyEngine.cpp — the C interface over Session. No logic of its own
 // beyond translating types and turning exceptions into messages.
 
-#include "AudioMixerEngine.h"
+#include "BrookyEngine.h"
 
 #include <algorithm>
 #include <cstdio>

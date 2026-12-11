@@ -1,13 +1,13 @@
-// AudioMixer.xcconfig — the app's build settings, for Xcode and the Makefile.
+// Brooky.xcconfig — the app's build settings, for Xcode and the Makefile.
 //
 // The first block is the app's identity, and this is the only place it is
 // written down: the Makefile reads these values too (keep each on one line in
 // the form  NAME = value) and fills them into Info.plist the way Xcode does.
 // The driver's names and UIDs live in Shared/Identity.h.
 
-PRODUCT_NAME = AudioMixer
-APP_DISPLAY_NAME = Audio Mixer
-PRODUCT_BUNDLE_IDENTIFIER = io.github.joeyave.audiomixer
+PRODUCT_NAME = Brooky
+APP_DISPLAY_NAME = Brooky
+PRODUCT_BUNDLE_IDENTIFIER = io.github.joeyave.brooky
 // Independent of the driver's version (docs/design.md, §5).
 MARKETING_VERSION = 0.1.0
 CURRENT_PROJECT_VERSION = 0.1.0
@@ -22,7 +22,7 @@ SUPPORTED_PLATFORMS = macosx
 
 INFOPLIST_FILE = Info.plist
 GENERATE_INFOPLIST_FILE = NO
-CODE_SIGN_ENTITLEMENTS = AudioMixer.entitlements
+CODE_SIGN_ENTITLEMENTS = Brooky.entitlements
 // Ad-hoc ("Sign to Run Locally"). Xcode leaves the hardened runtime out of
 // an ad-hoc signature and keeps it once a team is set here (DEVELOPMENT_TEAM
 // and CODE_SIGN_STYLE = Automatic); `make app` always signs with it.
@@ -31,7 +31,7 @@ CODE_SIGN_IDENTITY = -
 ENABLE_HARDENED_RUNTIME = YES
 
 SWIFT_VERSION = 6.0
-// The engine's C interface, imported into Swift as module AudioMixerEngine.
+// The engine's C interface, imported into Swift as module BrookyEngine.
 SWIFT_INCLUDE_PATHS = $(SRCROOT)/../Engine/Bridge
 
 CLANG_CXX_LANGUAGE_STANDARD = c++20

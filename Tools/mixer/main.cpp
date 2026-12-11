@@ -10,8 +10,8 @@
 //   --test-tone <rate>               two test tones from a pretend device at <rate> Hz
 //
 // `run` captures the inputs, each at its own rate and on its own clock, mixes
-// their strips into stereo and plays the result into the hidden "Audio Mixer
-// Sink"; any app can then record it from "Audio Mixer Out". With --monitor a
+// their strips into stereo and plays the result into the hidden "Brooky
+// Sink"; any app can then record it from "Brooky Out". With --monitor a
 // second mix of the same strips, at its own levels, plays on headphones or
 // speakers. It runs until interrupted or for --seconds.
 //
@@ -100,7 +100,7 @@ int listCommand()
         std::printf("\n\"%s\" (hidden) is installed, driver version %s.\n", AM_SINK_NAME,
                     version.empty() ? "older than this build" : version.c_str());
     } else {
-        std::printf("\nThe Audio Mixer driver is not installed; run `make install-driver`.\n");
+        std::printf("\nThe Brooky driver is not installed; run `make install-driver`.\n");
     }
     return 0;
 }
