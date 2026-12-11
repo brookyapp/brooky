@@ -85,7 +85,7 @@ am_driver_state am_driver_status(char* version, size_t size)
     try {
         const std::optional<DeviceInfo> sink = deviceForUID(AM_SINK_UID);
         if (!sink) { return AM_DRIVER_MISSING; }
-        const std::string loaded = firmwareVersion(sink->id);
+        const std::string loaded = driverVersion(sink->id);
         copyText(version, size, loaded);
         return loaded == AM_DRIVER_VERSION ? AM_DRIVER_CURRENT : AM_DRIVER_DIFFERENT;
     } catch (const std::exception&) {

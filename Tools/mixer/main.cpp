@@ -96,7 +96,7 @@ int listCommand()
                     transportName(d.transport), d.name.c_str(), d.uid.c_str());
     }
     if (const auto sink = deviceForUID(AM_SINK_UID)) {
-        const std::string version = firmwareVersion(sink->id);
+        const std::string version = driverVersion(sink->id);
         std::printf("\n\"%s\" (hidden) is installed, driver version %s.\n", AM_SINK_NAME,
                     version.empty() ? "older than this build" : version.c_str());
     } else {

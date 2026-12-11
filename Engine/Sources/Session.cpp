@@ -98,7 +98,7 @@ Session::Session(const SessionConfig& config)
         throw std::runtime_error("the Audio Mixer driver is not installed (no \"" AM_SINK_NAME "\"); run `make install-driver`");
     }
     sink_ = *sink;
-    driverVersion_ = firmwareVersion(sink_.id);
+    driverVersion_ = am::driverVersion(sink_.id);
     if (sink_.outputChannels != 2 || !streamsAreFloat32(sink_.id, kAudioObjectPropertyScopeOutput)) {
         throw std::runtime_error("\"" AM_SINK_NAME "\" does not look like this project's driver");
     }

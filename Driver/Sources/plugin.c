@@ -345,7 +345,16 @@ static OSStatus AM_DeviceProperty(const AMDevice* d, const AudioObjectPropertyAd
         case kAudioObjectPropertyManufacturer:  return AM_ReplyString(r, CFSTR(AM_MANUFACTURER));
         // The version of the driver that is actually loaded. The app compares
         // it with the driver it ships to decide whether to offer an update.
-        case kAudioObjectPropertyFirmwareVersion: return AM_ReplyString(r, CFSTR(AM_DRIVER_VERSION));
+        // A custom property: the HAL drops kAudioObjectPropertyFirmwareVersion.
+        case kAudioObjectPropertyCustomPropertyInfoList: {
+            AudioServerPlugInCustomPropertyInfo info = {
+                AM_PROPERTY_DRIVER_VERSION,
+                kAudioServerPlugInCustomPropertyDataTypeCFString,
+                kAudioServerPlugInCustomPropertyDataTypeNone,
+            };
+            return AM_ReplyArray(r, &info, 1, sizeof(info));
+        }
+        case AM_PROPERTY_DRIVER_VERSION:        return AM_ReplyString(r, CFSTR(AM_DRIVER_VERSION));
         case kAudioDevicePropertyDeviceUID:     return AM_ReplyString(r, d->uid);
         case kAudioDevicePropertyModelUID:      return AM_ReplyString(r, d->modelUID);
         case kAudioDevicePropertyTransportType: return AM_ReplyUInt32(r, kAudioDeviceTransportTypeVirtual);

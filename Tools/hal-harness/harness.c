@@ -231,7 +231,18 @@ static AudioObjectID TestDevice(const DeviceSpec* spec, AudioObjectID dev)
     CheckString(dev, kAudioObjectPropertyName, spec->name);
     CheckString(dev, kAudioDevicePropertyDeviceUID, spec->uid);
     CheckString(dev, kAudioDevicePropertyModelUID, spec->modelUID);
-    CheckString(dev, kAudioObjectPropertyFirmwareVersion, AM_DRIVER_VERSION);
+    CheckString(dev, AM_PROPERTY_DRIVER_VERSION, AM_DRIVER_VERSION);
+    {
+        // The HAL passes the version on only if it is listed here, as a CFString.
+        AudioServerPlugInCustomPropertyInfo info[4];
+        UInt32 got = 0;
+        Get(dev, kAudioObjectPropertyCustomPropertyInfoList, G, 0, NULL, info, sizeof(info), &got);
+        CHECK(got == sizeof(info[0]), "%s: one custom property", spec->name);
+        CHECK(info[0].mSelector == AM_PROPERTY_DRIVER_VERSION
+              && info[0].mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFString
+              && info[0].mQualifierDataType == kAudioServerPlugInCustomPropertyDataTypeNone,
+              "%s: the driver version is listed as a custom CFString property", spec->name);
+    }
     CHECK(GetU32(dev, kAudioDevicePropertyTransportType, G) == kAudioDeviceTransportTypeVirtual, "%s: transport", spec->name);
     CHECK(GetU32(dev, kAudioDevicePropertyDeviceIsAlive, G) == 1, "%s: alive", spec->name);
     CHECK(GetU32(dev, kAudioDevicePropertyDeviceIsRunning, G) == 0, "%s: running before StartIO", spec->name);

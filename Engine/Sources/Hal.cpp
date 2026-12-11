@@ -1,5 +1,7 @@
 #include "Hal.h"
 
+#include "Identity.h"
+
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
@@ -173,9 +175,9 @@ uint32_t reportedLatency(AudioObjectID device, AudioObjectPropertyScope scope)
     return latency + safety + stream;
 }
 
-std::string firmwareVersion(AudioObjectID device)
+std::string driverVersion(AudioObjectID device)
 {
-    return getString(device, kAudioObjectPropertyFirmwareVersion);
+    return getString(device, AM_PROPERTY_DRIVER_VERSION);
 }
 
 bool isAlive(AudioObjectID device)

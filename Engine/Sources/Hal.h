@@ -42,8 +42,9 @@ std::pair<uint32_t, uint32_t> stereoChannels(const DeviceInfo& device);
 // truthful here; it is an estimate, not a measurement.
 uint32_t reportedLatency(AudioObjectID device, AudioObjectPropertyScope scope);
 
-// Empty if the device does not report one.
-std::string firmwareVersion(AudioObjectID device);
+// The loaded Audio Mixer driver's version (AM_PROPERTY_DRIVER_VERSION);
+// empty for drivers older than that property and for any other device.
+std::string driverVersion(AudioObjectID device);
 
 bool isAlive(AudioObjectID device);
 

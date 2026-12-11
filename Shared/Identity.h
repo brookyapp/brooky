@@ -32,4 +32,10 @@
 #define AM_SINK_UID             "AudioMixerSink_UID"
 #define AM_SINK_MODEL_UID       "AudioMixerSink_ModelUID"
 
+// A custom property of both devices: the version of the driver that is
+// actually loaded, as a CFString. The HAL does not pass the standard
+// kAudioObjectPropertyFirmwareVersion on from a plug-in, but it does pass a
+// property the device lists in kAudioObjectPropertyCustomPropertyInfoList.
+#define AM_PROPERTY_DRIVER_VERSION 0x616D7672u /* 'amvr' */
+
 #endif

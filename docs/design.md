@@ -270,7 +270,7 @@ The alternative is an `SMAppService` daemon: also supported, but it adds a Login
 
 Updating must never mean removing or reinstalling anything by hand. There are two things to update, and they are deliberately separate.
 
-**The driver.** It has its own version number, independent of the app's. The loaded driver reports it (`kAudioObjectPropertyFirmwareVersion` on both devices), so the app compares what is actually running with the driver it ships:
+**The driver.** It has its own version number, independent of the app's. The loaded driver reports it (a custom property, `'amvr'`, on both devices: the HAL passes on only the custom properties a device lists in `kAudioObjectPropertyCustomPropertyInfoList`, and not `kAudioObjectPropertyFirmwareVersion`), so the app compares what is actually running with the driver it ships:
 
 - Same version — nothing to do. This is the usual case: most app updates do not touch the driver, so they need no password.
 - Different version — the app shows "Update audio device". One click and one administrator password run the same installer as the first install: verify the signature, copy next to the old bundle, swap atomically, restart `coreaudiod`. The old bundle is replaced in place; the device UIDs stay the same, so Zoom and other apps keep their selection.
