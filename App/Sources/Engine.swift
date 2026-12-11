@@ -37,6 +37,7 @@ enum Engine {
     static let buildDriverVersion = String(cString: am_build_driver_version())
     static let driverBundleID = String(cString: am_driver_bundle_id())
     static let virtualInputName = String(cString: am_virtual_input_name())
+    static let virtualInputUID = String(cString: am_virtual_input_uid())
     static let sinkUID = String(cString: am_sink_uid())
 
     static func devices() -> [AudioDevice] {

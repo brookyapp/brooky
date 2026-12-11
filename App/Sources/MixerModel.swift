@@ -6,6 +6,7 @@
 import AVFoundation
 import AppKit
 import BrookyEngine
+import CoreAudio
 import Foundation
 import Observation
 import ServiceManagement
@@ -55,7 +56,7 @@ enum MicrophoneAccess {
 @MainActor @Observable
 final class MixerModel {
     // What the user set up.
-    var inputs: [InputSettings] = [] { didSet { reconcile(); scheduleSave() } }
+    var inputs: [InputSettings] = [] { didSet { syncCaptures(); reconcile(); scheduleSave() } }
     var monitorUID: String? { didSet { if monitorUID != oldValue { reconcile(); scheduleSave() } } }
     /// Each bus's own level, on top of every strip's.
     var sendLevelDb: Float = 0 { didSet { if sendLevelDb != oldValue { reconcile(); scheduleSave() } } }
@@ -67,6 +68,11 @@ final class MixerModel {
     private(set) var microphone: MicrophoneAccess = MicrophoneAccess.current
     private(set) var running = false
     private(set) var starting = false
+    /// Another app (Zoom, OBS, …) is recording from "Brooky Out".
+    private(set) var listened = false
+    /// Mixing was started because an app began listening, not by Start; it
+    /// stops again a few seconds after the last app stops.
+    private(set) var startedByListener = false
     /// Why a running session had to stop, for the user.
     private(set) var problem: String?
     /// Why the last action failed, for the user.
@@ -106,6 +112,15 @@ final class MixerModel {
     /// False until the saved setup is loaded, and always in previews.
     @ObservationIgnored private var persists = false
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// The taps behind app and whole-Mac inputs (AppCapture, macOS 14.2+),
+    /// by input UID.
+    @ObservationIgnored private var captures: [String: AnyObject] = [:]
+    /// Watching "Brooky Out" for apps that record from it.
+    @ObservationIgnored private var listenerWatch: (device: AudioObjectID, block: AudioObjectPropertyListenerBlock)?
+    /// The user pressed Stop while an app was listening: leave it stopped
+    /// until that app stops listening.
+    @ObservationIgnored private var stoppedWhileListened = false
+    @ObservationIgnored private var autoStopTask: Task<Void, Never>?
 
     static let testToneUID = "test-tone-44100"
 
@@ -124,7 +139,7 @@ final class MixerModel {
         // audio device is missing: an app opened at login should not
         // greet the user with a dialog.
         if wantsMixing, driver != .missing,
-           microphone == .granted || !inputs.contains(where: { $0.testToneRate == nil }) {
+           microphone == .granted || !inputs.contains(where: \.needsMicrophone) {
             Task { await start() }
         }
     }
@@ -186,16 +201,103 @@ final class MixerModel {
     }
 
     func isConnected(_ input: InputSettings) -> Bool {
-        input.testToneRate != nil || devices.contains { $0.uid == input.uid }
+        if input.capture != nil { return captures[input.uid] != nil }
+        return input.testToneRate != nil || devices.contains { $0.uid == input.uid }
+    }
+
+    // MARK: Starting by itself
+
+    /// Start, as the user asks for it: mixing then stays on until Stop.
+    func startByUser() async {
+        startedByListener = false
+        autoStopTask?.cancel()
+        await start()
+    }
+
+    /// Follows whether an app records from "Brooky Out", and starts or
+    /// stops mixing with it. Called with every device refresh, since the
+    /// device changes when the driver is installed again.
+    private func watchListeners() {
+        let device = CoreAudioObject.device(uid: Engine.virtualInputUID)
+        if listenerWatch?.device != device {
+            if let old = listenerWatch {
+                var address = Self.runningSomewhere
+                AudioObjectRemovePropertyListenerBlock(old.device, &address, DispatchQueue.main, old.block)
+                listenerWatch = nil
+            }
+            if let device {
+                let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                    MainActor.assumeIsolated { self?.updateListened() }
+                }
+                var address = Self.runningSomewhere
+                if AudioObjectAddPropertyListenerBlock(device, &address, DispatchQueue.main, block) == noErr {
+                    listenerWatch = (device, block)
+                }
+            }
+        }
+        updateListened()
+    }
+
+    /// What the status says while not mixing.
+    var idleStatus: String {
+        if canStart, !(listened && stoppedWhileListened) { return "Ready · starts when an app listens" }
+        return "Stopped"
+    }
+
+    var idleHelp: String {
+        guard canStart else { return "Add an input and install the audio device to mix into “\(Engine.virtualInputName)”." }
+        if listened && stoppedWhileListened {
+            return "Stopped while an app is listening. It starts by itself again the next time an app listens."
+        }
+        return "Mixing starts by itself when an app such as Zoom or OBS uses “\(Engine.virtualInputName)”, "
+            + "and stops a few seconds after it stops. Start mixes now, for setting levels."
+    }
+
+    private static var runningSomewhere: AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+                                   mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    }
+
+    private func updateListened() {
+        let now = listenerWatch.map { (CoreAudioObject($0.device).value(kAudioDevicePropertyDeviceIsRunningSomewhere,
+                                                                         as: UInt32.self) ?? 0) != 0 } ?? false
+        guard now != listened else { return }
+        listened = now
+        #if DEBUG
+        if isPreview { return }
+        #endif
+        if now {
+            autoStopTask?.cancel()
+            guard !running, !starting, !stoppedWhileListened, canStart else { return }
+            startedByListener = true
+            Task { await start() }
+        } else {
+            stoppedWhileListened = false
+            guard startedByListener else { return }
+            // A call app may close and reopen the device when it changes
+            // settings; wait a little before stopping.
+            autoStopTask?.cancel()
+            autoStopTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !Task.isCancelled, !self.listened, self.startedByListener else { return }
+                self.stop(byUser: false)
+                self.startedByListener = false
+            }
+        }
     }
 
     func refreshDevices() {
-        let now = Engine.devices()
+        // The private devices behind app inputs are Brooky's own business.
+        let now = Engine.devices().filter { !$0.uid.hasPrefix(Self.capturePrefix) }
         if now != devices { devices = now }
+        if #available(macOS 14.2, *) {
+            for capture in captures.values { (capture as? AppCapture)?.update() }
+        }
         let state = Engine.driverState()
         if state != driver { driver = state }
         let access = MicrophoneAccess.current
         if access != microphone { microphone = access }
+        watchListeners()
     }
 
     func add(_ device: AudioDevice) {
@@ -206,6 +308,55 @@ final class MixerModel {
     }
 
     func remove(inputUID: String) { inputs.removeAll { $0.uid == inputUID } }
+
+    // MARK: Apps and the whole Mac
+
+    static let capturePrefix = "io.github.joeyave.brooky.capture."
+
+    /// Whether this Mac can capture an app's sound (macOS 14.2 and later).
+    var canCaptureApps: Bool {
+        if #available(macOS 14.2, *) { return true }
+        return false
+    }
+
+    func add(capture source: CaptureSource, name: String) {
+        guard !inputs.contains(where: { $0.uid == source.inputUID }) else { return }
+        inputs.append(.new(capture: source, name: name))
+    }
+
+    /// Makes a tap for every captured input that has none, and ends those
+    /// no input uses any more.
+    private func syncCaptures() {
+        #if DEBUG
+        if isPreview { return }
+        #endif
+        guard #available(macOS 14.2, *) else { return }
+        let wanted = Dictionary(inputs.compactMap { input in input.capture.map { (input.uid, $0) } },
+                                uniquingKeysWith: { first, _ in first })
+        for (uid, capture) in captures where wanted[uid] == nil {
+            (capture as? AppCapture)?.close()
+            captures[uid] = nil
+        }
+        for (uid, source) in wanted where captures[uid] == nil {
+            do {
+                captures[uid] = try AppCapture(source: source)
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    /// What the engine opens for an input.
+    private func engineInput(_ input: InputSettings) throws -> EngineSession.Input {
+        if let rate = input.testToneRate { return .testTone(rate: rate) }
+        if input.capture != nil {
+            guard #available(macOS 14.2, *), let capture = captures[input.uid] as? AppCapture else {
+                throw EngineError(message: "“\(input.name)” cannot be listened to on this Mac.")
+            }
+            return .device(uid: capture.deviceUID)
+        }
+        return .device(uid: input.uid)
+    }
 
     // MARK: Session
 
@@ -226,7 +377,7 @@ final class MixerModel {
 
         // Recording needs the user's permission; without it macOS hands the
         // app silence. Ask before the first start, not at launch.
-        if inputs.contains(where: { $0.testToneRate == nil }) {
+        if inputs.contains(where: \.needsMicrophone) {
             if MicrophoneAccess.current == .undetermined {
                 _ = await AVCaptureDevice.requestAccess(for: .audio)
             }
@@ -235,6 +386,13 @@ final class MixerModel {
                 error = "Brooky may not use the microphone, so it would only record silence. "
                     + "Allow it in System Settings › Privacy & Security › Microphone."
                 return
+            }
+        }
+
+        // A capture device made a moment ago may not be listed yet.
+        if #available(macOS 14.2, *) {
+            for _ in 0..<30 where !captures.values.allSatisfy({ ($0 as? AppCapture)?.isReady ?? true }) {
+                try? await Task.sleep(for: .milliseconds(100))
             }
         }
 
@@ -248,7 +406,7 @@ final class MixerModel {
                                                     monitorLevelDb: monitorLevelDb))
                 }
             }
-            let made = try EngineSession(inputs: inputs.map(\.engineInput), strips: strips, monitorUID: monitorUID)
+            let made = try EngineSession(inputs: inputs.map(engineInput), strips: strips, monitorUID: monitorUID)
             try made.start()
             session = made
             sessionInputs = inputs.map(\.uid)
@@ -258,7 +416,9 @@ final class MixerModel {
             sendBus = BusInfo(rate: made.rate(.send), bufferFrames: made.bufferFrames(.send))
             monitorBus = made.monitoring ? BusInfo(rate: made.rate(.monitor), bufferFrames: made.bufferFrames(.monitor)) : nil
             running = true
-            wantsMixing = true
+            // Only Start is remembered for the next launch; mixing for a
+            // listening app follows that app.
+            if !startedByListener { wantsMixing = true }
             startMeters()
             // Anything changed while the session was being built.
             reconcile()
@@ -271,7 +431,12 @@ final class MixerModel {
     /// device went away, the set of devices changed, the audio device is
     /// being installed), so that the user's wish to be mixing is kept.
     func stop(byUser: Bool = true) {
-        if byUser { wantsMixing = false }
+        if byUser {
+            wantsMixing = false
+            startedByListener = false
+            autoStopTask?.cancel()
+            if listened { stoppedWhileListened = true }
+        }
         meterTask?.cancel()
         meterTask = nil
         session?.stop()

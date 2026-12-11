@@ -518,6 +518,45 @@ Three directions were drawn first as mockups (a dark studio console, a light "on
 - No automatic updates yet: a new version is a new DMG (design §9).
 - Not signed with a Developer ID or notarized.
 
+## Stage 5. The app — fourth part: apps as inputs (December 2026)
+
+**Goal:** mix an app's sound (a music player, a browser) or the whole Mac's into the call next to the microphone, with no Loopback and no change to the driver; and an input picker that shows what each choice is.
+
+### What was built
+
+- **An app's or the whole Mac's sound as an input** (`AppAudio.swift`). macOS 14.2 and later can tap the sound chosen processes play (Core Audio process taps). Brooky puts the tap in a private aggregate device that only it can see, and the engine reads that device like any other input: on its own clock, resampled and followed for drift.
+  - Unmuted: the app is still heard as before; Brooky only listens. A new app strip starts out of the headphone mix, since the app is heard directly anyway.
+  - The tap is made when the input is added, so an app can be added before it plays. An app may play from several processes, and browsers start their audio helper only at the first sound. So the processes are looked up again every two seconds; when they change, a new tap replaces the old one inside the same device, and mixing goes on without a restart.
+  - A process is attributed to the app whose bundle holds it (Chrome's and Electron apps' helpers), and WebKit's shared media process to the app it is named after ("Safari Graphics and Media").
+  - **Whole Mac** taps everything except Brooky itself (so the headphone mix never comes back in) and known call apps: Zoom, Teams, FaceTime, Discord, Slack, Webex, Skype, WhatsApp, Telegram. A call in a browser is not left out.
+  - Saved by the app's bundle ID; at launch the tap is made again.
+  - The first time sound is read from a tap, macOS asks to allow System Audio Recording (`NSAudioCaptureUsageDescription`). Microphone permission is asked only when a device is in the mix.
+  - A new private device shows up in Core Audio a moment after it is made, so Start waits for it (up to three seconds).
+- **A new input picker** (`InputPicker.swift`), a popover from every Add button: a search field; devices with an icon for how they are connected, the connection, channels and rate, and "In the mix" for those already added; then Whole Mac and the running apps with their icons, those with their sound output open first, marked "Sound on" (open is not the same as audible: some apps keep it open while silent). Background processes appear only while they play. The input's heading in the window shows the app's icon.
+- **Mixing starts by itself** when another app starts recording from "Brooky Out" (Core Audio's "running somewhere" on that device, watched with a listener), and stops five seconds after the last one stops, so that an app closing and reopening the device does not cut the call. Start still mixes at once and stays on until Stop; Stop while an app listens keeps it off until the app next starts listening. Only Start is remembered for the next launch. The status says "Ready · starts when an app listens" while waiting.
+- For development: `-PreviewPicker YES` shows the picker in the window.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `make`, `make test`, `make xcode` | Build with no warnings; 612 and 441 checks pass |
+| Taps, tried in a separate small program (no sound read, so no permission asked) | A tap of no processes, of one, and a whole-Mac tap are made; a tap-only private aggregate has 2 input channels at 48 kHz; it is found by UID about a second after it is made; replacing the tap in the aggregate's tap list works. Changing a tap's processes in place is refused (`'!hog'`), hence the replacement |
+| The process list on this Mac | 34 processes; Claude's and Spokenly's helpers attributed to their apps; Safari's WebKit media process to Safari |
+| "Running somewhere" on Brooky Out, with a small program recording from it for 3 s in another process | 0 before, 1 while it records, 0 after |
+| The picker, snapshot in light and dark | Devices with icons and details, Whole Mac, running apps only; a first version listed background helpers (Claude Helper, Control Center), now left out unless playing |
+
+### Not checked
+
+- **Sound actually captured**: starting a tap asks for System Audio Recording, which only the user can allow. Not yet heard: an app in the mix, a browser starting its helper while mixing, the whole Mac with a call app left out.
+- Drift and latency of a tap over a long run.
+- Mixing starting and stopping by itself with a real call app.
+
+### Limits
+
+- The app being captured is still heard on its own output; there is no "only through Brooky" (muted tap) yet.
+- macOS 14.2 and later; earlier versions show only devices.
+
 ## Rest of stage 5
 
 From the [design](design.md#7-roadmap), still to do:
@@ -525,11 +564,4 @@ From the [design](design.md#7-roadmap), still to do:
 - **Presets**: named setups to switch between; the HX Stomp preset (1–2 as one stereo strip). The current setup is already saved.
 - **Devices coming and going while running**: the other devices carry on; a device that returns is picked up again, starting muted.
 - **A multi-rate driver**: 44.1 / 48 / 88.2 / 96 kHz and the configuration change that goes with it.
-- **An app's sound, or the whole system's, as an input** (a non-goal in the first design; wanted after all). A new kind of input next to devices, so a microphone and, say, a music player or a browser can be mixed into the call, with no Loopback and no change to the driver. macOS 14.2 and later can capture the sound of chosen processes, or of everything, through Core Audio process taps.
-  - Its own permission, "System Audio Recording", asked for at the first start that needs it, like the microphone's, with its own usage text in `Info.plist`.
-  - Our own app is always left out of a tap, so the Monitor bus never comes back in as an input.
-  - For calls, one app is the right choice; "the whole system" must leave out the call app too (Zoom and the like), or the other side hears itself. The input picker says so.
-  - A tap runs on its own clock and rate like any device, so the per-input resampler and drift controller follow it as they follow a USB device; to be measured like stage 3 (no growing latency, no drop or repeat).
-  - The app's minimum stays macOS 14.0; app and system sound are offered from 14.2 on.
-  - Until then the same can be done with a Loopback device added as an ordinary input (not yet tried in the app).
 - **Releases**: automatic updates (Sparkle and GitHub Releases, design §9), and Developer ID signing and notarization once there is an account.

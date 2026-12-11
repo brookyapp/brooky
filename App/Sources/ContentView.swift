@@ -26,7 +26,7 @@ struct ContentView: View {
                 AddInputMenu {
                     Label("Add Input", systemImage: "plus")
                 }
-                .help("Add an input device to the mix")
+                .help("Add a device, an app or the whole Mac to the mix")
                 StartStopButton()
             }
         }
@@ -61,7 +61,7 @@ struct StatusPill: View {
 
     private var text: String {
         if model.starting { return "Starting…" }
-        guard model.running else { return "Stopped" }
+        guard model.running else { return model.idleStatus }
         var parts = ["Mixing"]
         if let bus = model.sendBus {
             parts.append(String(format: "%g kHz", bus.rate / 1000))
@@ -73,8 +73,10 @@ struct StatusPill: View {
     }
 
     private var help: String {
-        guard model.running else { return "Press Start to begin mixing into “\(Engine.virtualInputName)”" }
-        return "Mixing into “\(Engine.virtualInputName)”. A dropout is a moment of sound lost or repeated "
+        guard model.running else { return model.idleHelp }
+        let why = model.startedByListener
+            ? " Started because an app is listening; it stops a few seconds after the app stops." : ""
+        return "Mixing into “\(Engine.virtualInputName)”.\(why) A dropout is a moment of sound lost or repeated "
             + "while an input kept up with the mix."
     }
 }
@@ -92,34 +94,12 @@ struct StartStopButton: View {
             .help("Stop mixing")
         } else {
             Button {
-                Task { await model.start() }
+                Task { await model.startByUser() }
             } label: {
                 Label("Start", systemImage: "play.fill")
             }
             .disabled(!model.canStart)
             .help("Start mixing into “\(Engine.virtualInputName)”")
-        }
-    }
-}
-
-/// A menu of the input devices not yet in the mix.
-struct AddInputMenu<Label: View>: View {
-    @Environment(MixerModel.self) private var model
-    @ViewBuilder var label: Label
-
-    var body: some View {
-        let free = model.inputDevices.filter { device in !model.inputs.contains { $0.uid == device.uid } }
-        Menu {
-            Section("Input Devices") {
-                ForEach(free) { device in
-                    Button("\(device.name)  ·  \(device.inputChannels) ch") { model.add(device) }
-                }
-                if free.isEmpty {
-                    Text(model.inputDevices.isEmpty ? "No input devices" : "Every input device is in the mix")
-                }
-            }
-        } label: {
-            label
         }
     }
 }
@@ -162,7 +142,7 @@ struct AddColumn: View {
         AddInputMenu {
             VStack(spacing: 6) {
                 Image(systemName: "plus").font(.system(size: 22, weight: .light))
-                Text("Add a device").font(.system(size: 12))
+                Text("Add an input").font(.system(size: 12))
             }
             .foregroundStyle(Palette.tertiary)
             .frame(width: 120)
@@ -185,8 +165,8 @@ struct EmptyConsole: View {
                 .font(.system(size: 40, weight: .light))
                 .foregroundStyle(Palette.tertiary)
             Text("Nothing to mix yet").font(.console(26))
-            Text("Add an input: a microphone, an audio interface such as an HX Stomp, or any other input device. "
-                + "Each one gets its own strips here.")
+            Text("Add an input: a microphone, an audio interface such as an HX Stomp, an app such as a music "
+                + "player, or the whole Mac's sound. Each one gets its own strips here.")
                 .font(.system(size: 13))
                 .foregroundStyle(Palette.secondary)
                 .multilineTextAlignment(.center)
@@ -215,7 +195,7 @@ struct Banners: View {
             DriverBanner()
             if let problem = model.problem {
                 Banner(kind: .error, title: "Mixing stopped", message: problem + ". Start again when the device is back.") {
-                    Button("Start Again") { Task { await model.start() } }
+                    Button("Start Again") { Task { await model.startByUser() } }
                         .disabled(!model.canStart)
                     Button("Dismiss") { model.dismissProblem() }
                 }

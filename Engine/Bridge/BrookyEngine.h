@@ -53,6 +53,7 @@ am_driver_state am_driver_status(char* version, size_t size);
 const char* am_build_driver_version(void);
 const char* am_driver_bundle_id(void);      // the driver the app ships and installs
 const char* am_virtual_input_name(void);    // "Brooky Out"
+const char* am_virtual_input_uid(void);
 const char* am_sink_uid(void);              // the hidden sink; usable as a silent monitor for tests
 
 // ---- A session ---------------------------------------------------------------

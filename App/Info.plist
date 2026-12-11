@@ -28,6 +28,8 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Brooky mixes the sound of the apps you add, or of the whole Mac, into “Brooky Out”, next to your microphone.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Brooky records the input devices you add to the mix, such as a microphone or an audio interface, and passes the mix on to “Brooky Out”.</string>
 	<key>NSPrincipalClass</key>

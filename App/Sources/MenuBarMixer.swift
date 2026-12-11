@@ -99,7 +99,7 @@ struct MenuBarMixer: View {
             }
             Spacer()
             Toggle("Mixing", isOn: Binding(get: { model.running }, set: { on in
-                if on { Task { await model.start() } } else { model.stop() }
+                if on { Task { await model.startByUser() } } else { model.stop() }
             }))
             .toggleStyle(.switch)
             .labelsHidden()
@@ -128,7 +128,7 @@ struct MenuBarMixer: View {
 
     private var status: String {
         if model.starting { return "Starting…" }
-        guard model.running else { return "Stopped" }
+        guard model.running else { return model.idleStatus }
         var parts = ["Mixing"]
         if let bus = model.sendBus { parts.append(String(format: "%g kHz", bus.rate / 1000)) }
         if let ms = model.latency(.send) { parts.append(String(format: "%.0f ms", ms)) }

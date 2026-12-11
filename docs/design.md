@@ -10,7 +10,7 @@ Living document, last updated **December 2026**. Builds on the [research](resear
 4. **A virtual input** "Brooky Out" that Zoom, OBS, DAWs and any Core Audio app can select. The receiving app needs no extra permissions.
 5. **Separate monitoring** to headphones/speakers, independent of what goes to the call.
 
-Non-goals for the first version: effect plug-ins, network transport, Windows/Linux. Capturing an app's or the whole system's sound (process taps) was one at first; it is now planned for stage 5 ([roadmap](roadmap.md#rest-of-stage-5)).
+Non-goals for the first version: effect plug-ins, network transport, Windows/Linux. Capturing an app's or the whole system's sound (process taps) was one at first; it is built since stage 5 ([roadmap](roadmap.md#stage-5-the-app--fourth-part-apps-as-inputs-december-2026)), with private taps that only Brooky sees, unlike the driverless option below.
 
 ## 2. Lessons from OpenConnct
 

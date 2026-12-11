@@ -96,6 +96,7 @@ am_driver_state am_driver_status(char* version, size_t size)
 const char* am_build_driver_version(void) { return AM_DRIVER_VERSION; }
 const char* am_driver_bundle_id(void) { return AM_DRIVER_BUNDLE_ID; }
 const char* am_virtual_input_name(void) { return AM_OUT_NAME; }
+const char* am_virtual_input_uid(void) { return AM_OUT_UID; }
 const char* am_sink_uid(void) { return AM_SINK_UID; }
 
 am_session* am_session_create(const am_session_desc* desc, char* error, size_t error_size)

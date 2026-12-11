@@ -29,9 +29,12 @@ struct BrookyApp: App {
             Group {
                 #if DEBUG
                 // For development: `-PreviewMenuBar YES` shows the menu bar
-                // mixer in the window, where it can be looked at and snapshotted.
+                // mixer in the window, where it can be looked at and
+                // snapshotted; `-PreviewPicker YES` the input picker.
                 if UserDefaults.standard.bool(forKey: "PreviewMenuBar") {
                     MenuBarMixer()
+                } else if UserDefaults.standard.bool(forKey: "PreviewPicker") {
+                    InputPicker {}
                 } else {
                     ContentView().frame(minWidth: 900, minHeight: 600)
                 }

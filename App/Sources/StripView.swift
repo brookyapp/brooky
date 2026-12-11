@@ -30,6 +30,14 @@ struct InputGroup: View {
     private var header: some View {
         HStack(spacing: 8) {
             HealthDot(input: input)
+            if let capture = input.capture, let icon = capture.icon {
+                Image(nsImage: icon)
+                    .resizable()
+                    .renderingMode(capture == .system ? .template : .original)
+                    .foregroundStyle(Palette.secondary)
+                    .frame(width: 16, height: 16)
+                    .accessibilityHidden(true)
+            }
             Text(input.name)
                 .font(.console(15))
                 .lineLimit(1)
@@ -57,8 +65,8 @@ struct InputGroup: View {
     }
 
     private var details: String {
-        var parts = ["\(input.channels) in"]
-        if !model.isConnected(input) { parts.append("not connected") }
+        var parts = [input.capture == nil ? "\(input.channels) in" : input.capture == .system ? "all sound" : "app"]
+        if !model.isConnected(input) { parts.append(input.capture == nil ? "not connected" : "not available") }
         return parts.joined(separator: " · ")
     }
 }

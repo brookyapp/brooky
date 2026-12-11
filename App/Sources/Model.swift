@@ -51,7 +51,8 @@ struct StripSettings: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-/// An input device in the mix, and its strips.
+/// An input in the mix, and its strips: a device, or the sound of an app or
+/// of the whole Mac (AppAudio.swift).
 struct InputSettings: Identifiable, Codable, Equatable, Sendable {
     var id: String { uid }
     let uid: String
@@ -63,11 +64,14 @@ struct InputSettings: Identifiable, Codable, Equatable, Sendable {
     /// offered with the ShowTestDevices default set.
     var testToneRate: Double?
     var strips: [StripSettings]
+    /// Set for an app's or the whole Mac's sound; `uid` is then not a
+    /// device's but the source's own ("app:com.spotify.client").
+    var capture: CaptureSource?
 
-    var engineInput: EngineSession.Input {
-        if let rate = testToneRate { return .testTone(rate: rate) }
-        return .device(uid: uid)
-    }
+    /// Whether recording it needs the microphone permission (a device does;
+    /// a capture needs System Audio Recording instead, which macOS asks for
+    /// by itself).
+    var needsMicrophone: Bool { testToneRate == nil && capture == nil }
 
     /// One strip to start with: a stereo pair if there is one. The built-in
     /// microphone sits next to the built-in speakers, so it starts out of the
@@ -77,6 +81,15 @@ struct InputSettings: Identifiable, Codable, Equatable, Sendable {
         if device.isBuiltIn { strip.monitor = false }
         return InputSettings(uid: device.uid, name: device.name, channels: device.inputChannels,
                              sampleRate: device.sampleRate, testToneRate: nil, strips: [strip])
+    }
+
+    /// An app's or the whole Mac's sound: one stereo strip. It is left out of
+    /// the headphone mix to start with, as the app is heard directly anyway.
+    static func new(capture: CaptureSource, name: String) -> InputSettings {
+        var strip = StripSettings.stereo(0, 1)
+        strip.monitor = false
+        return InputSettings(uid: capture.inputUID, name: name, channels: 2, sampleRate: 48_000,
+                             testToneRate: nil, strips: [strip], capture: capture)
     }
 
     /// The next strip a user is likely to want: the first channel after
