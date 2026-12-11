@@ -39,9 +39,12 @@ Requires macOS 14+ and Xcode 26 command-line tools.
 ```bash
 make               # build the driver, the engine, the tools and the app into build/
 make test          # driver against a fake Core Audio host + engine tests; no install, no hardware
+make dmg           # build/Brooky-VERSION.dmg: the app with the driver inside, to drag into Applications
 ```
 
-Installing the development driver needs an administrator password and briefly restarts Core Audio. Running it again later updates the installed driver in place.
+The DMG is not signed with a Developer ID or notarized yet, so on another Mac it opens only after right-click › Open (or System Settings › Privacy & Security › Open Anyway).
+
+The app installs the driver itself (below). Without the app, installing the development driver needs an administrator password and briefly restarts Core Audio. Running it again later updates the installed driver in place.
 
 ```bash
 make install-driver     # ad-hoc sign, copy to /Library/Audio/Plug-Ins/HAL, restart coreaudiod
@@ -51,11 +54,13 @@ make uninstall-driver
 
 ## The app
 
-With the driver installed, open the app:
+Open the app, or drag it from the DMG into Applications:
 
 ```bash
 make run-app            # builds build/Brooky.app and opens it
 ```
+
+The driver ships inside the app. When it is not installed, the window and the menu bar mixer offer **Install…**: one administrator password, and all sound on the Mac stops for about a second while Core Audio restarts. When the app brings a newer driver than the one installed, it offers **Update Now…** or **Later**; mixing works with the older one meanwhile. The Brooky menu has Install (or Reinstall) and Remove Audio Device, and **Open at Login**, which is also in the menu bar mixer.
 
 Add input devices with **+**, then press Start. Each device gets a group of strips side by side, like a mixing desk: which channels (mono or stereo), pan (or balance for a stereo strip), mute, and a fader with its meter. Everything goes into **Call**, the mix apps record from "Brooky Out". Turn on **Headphone mix** for a second mix, **Ears**, played on headphones or speakers of your choice; each strip then gets a knob for each mix. Both mixes have their own fader. Changes take effect while mixing, without clicks. Adding or removing a device, or turning the headphone mix on or off, restarts mixing for a moment.
 
@@ -64,13 +69,13 @@ Closing the window keeps mixing: the menu bar icon has a small mixer with the sa
 - The first Start asks for microphone access; without it macOS gives the app only silence.
 - The built-in microphone starts out of the monitor mix, so that it does not feed back through the built-in speakers.
 - A banner says when the driver is missing or older than the app, and when a device went away and mixing had to stop.
-- Settings are not saved between launches yet.
+- The setup is saved as you change it and restored at the next launch: the inputs and their strips, the mixes' levels, the headphone output, and whether it was mixing. Opened at login, Brooky stays in the menu bar and starts mixing again if it was, unless that would ask for a permission.
 
 For development, `open build/Brooky.app --args -ShowTestDevices YES` also offers a test tone as an input and the driver's hidden sink as a silent monitor, so the app can be tried without making a sound.
 
 ### Working on the app in Xcode
 
-`App/Brooky.xcodeproj` is the same app as an Xcode project: open it to edit the SwiftUI views with live previews and to run the app under the debugger. It builds the same files as `make app`, and both read the app's name, bundle ID and version from `App/Brooky.xcconfig`. The previews use made-up devices and levels, so they need no driver and make no sound. `make xcode` builds the project from the command line. The Debug app takes `-PreviewData YES` to open on that made-up mix, with `-PreviewEars NO` (no headphone mix), `-PreviewMenuBar YES` (the menu bar mixer in the window) and `-Appearance light` or `dark`.
+`App/Brooky.xcodeproj` is the same app as an Xcode project: open it to edit the SwiftUI views with live previews and to run the app under the debugger. It builds the same files as `make app`, and both read the app's name, bundle ID and version from `App/Brooky.xcconfig`. The previews use made-up devices and levels, so they need no driver and make no sound. `make xcode` builds the project from the command line. The Xcode build has no driver inside, so its Install buttons are replaced by a note to run `make install-driver`. The Debug app takes `-PreviewData YES` to open on that made-up mix, with `-PreviewEars NO` (no headphone mix), `-PreviewMenuBar YES` (the menu bar mixer in the window) and `-Appearance light` or `dark`.
 
 ## The command-line engine
 

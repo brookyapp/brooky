@@ -45,6 +45,19 @@ struct BrookyApp: App {
         .defaultSize(width: 1280, height: 800)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Divider()
+                Toggle("Open at Login", isOn: Binding(get: { model.openAtLogin },
+                                                      set: { model.setOpenAtLogin($0) }))
+                Button(model.driver == .current ? "Reinstall Audio Device…" : "Install Audio Device…") {
+                    Task { await model.installDriver() }
+                }
+                .disabled(!DriverInstaller.canInstall || model.changingDriver)
+                Button("Remove Audio Device…") {
+                    if Self.confirmRemovingDriver() { Task { await model.removeDriver() } }
+                }
+                .disabled(!DriverInstaller.canInstall || model.changingDriver || model.driver == .missing)
+            }
             CommandGroup(after: .toolbar) {
                 Picker("Appearance", selection: $appearance) {
                     ForEach(Appearance.allCases) { Text($0.title).tag($0) }
@@ -64,11 +77,31 @@ struct BrookyApp: App {
     }
 }
 
+extension BrookyApp {
+    @MainActor static func confirmRemovingDriver() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Remove the audio device?"
+        alert.informativeText = "Apps that use “\(Engine.virtualInputName)” as their microphone lose it, and all sound "
+            + "on this Mac stops for about a second. Brooky can install it again at any time."
+        alert.addButton(withTitle: "Remove")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     // Mixing goes on in the menu bar once the window is closed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Opened at login: stay in the menu bar, without the window.
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        if event?.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil {
+            DispatchQueue.main.async {
+                for window in NSApp.windows where window.styleMask.contains(.titled) { window.close() }
+            }
+        }
         // For development: `open build/Brooky.app --args -SnapshotPath
         // /some/file.png` keeps a picture of the window there, renewed every
         // second, for checking the layout from a script. The app draws its

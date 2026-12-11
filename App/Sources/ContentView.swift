@@ -212,19 +212,7 @@ struct Banners: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            switch model.driver {
-            case .missing:
-                Banner(kind: .error, title: "The audio device is not installed",
-                       message: "“\(Engine.virtualInputName)” does not exist yet, so there is nowhere to send the mix. "
-                           + "Install it with `make install-driver` in the project folder (it asks for your password once); "
-                           + "a later version will install it from here.")
-            case .different(let installed):
-                Banner(kind: .warning, title: "The audio device is out of date",
-                       message: "Installed: \(installed.isEmpty ? "an older build" : installed); this app comes with \(Engine.buildDriverVersion). "
-                           + "Mixing works with it. To update, run `make install-driver`; it restarts all audio on the Mac for a second.")
-            case .current:
-                EmptyView()
-            }
+            DriverBanner()
             if let problem = model.problem {
                 Banner(kind: .error, title: "Mixing stopped", message: problem + ". Start again when the device is back.") {
                     Button("Start Again") { Task { await model.start() } }
@@ -251,9 +239,65 @@ struct Banners: View {
     }
 }
 
+/// What to do about the audio device, when there is something to do.
+struct DriverBanner: View {
+    @Environment(MixerModel.self) private var model
+
+    var body: some View {
+        switch model.driver {
+        case .missing:
+            if DriverInstaller.canInstall {
+                Banner(kind: .error, title: "Install the audio device",
+                       message: "Brooky sends the mix to “\(Engine.virtualInputName)”, a microphone that Zoom, OBS "
+                           + "and other apps can pick. Installing it asks for your password once; all sound on "
+                           + "this Mac stops for about a second.") {
+                    Button(model.changingDriver ? "Installing…" : "Install…") { Task { await model.installDriver() } }
+                        .disabled(model.changingDriver)
+                }
+            } else {
+                Banner(kind: .error, title: "The audio device is not installed",
+                       message: "“\(Engine.virtualInputName)” does not exist yet, so there is nowhere to send the mix. "
+                           + "This build has no audio device inside: install it with `make install-driver` in the "
+                           + "project folder.")
+            }
+        case .different(let installed):
+            if !model.driverUpdateLater {
+                let installedText = installed.isEmpty ? "an older build" : installed
+                if DriverInstaller.canInstall {
+                    Banner(kind: .warning, title: "Update the audio device",
+                           message: "Installed: \(installedText); this version of Brooky comes with "
+                               + "\(Engine.buildDriverVersion). Mixing works in the meantime. Updating stops all sound "
+                               + "on this Mac for about a second, so pick a moment when you are not in a call.") {
+                        Button(model.changingDriver ? "Updating…" : "Update Now…") { Task { await model.installDriver() } }
+                            .disabled(model.changingDriver)
+                        Button("Later") { model.driverUpdateLater = true }
+                    }
+                } else {
+                    Banner(kind: .warning, title: "The audio device is out of date",
+                           message: "Installed: \(installedText); this app comes with \(Engine.buildDriverVersion). "
+                               + "Mixing works with it. To update, run `make install-driver`; it restarts all audio "
+                               + "on the Mac for a second.") {
+                        Button("Later") { model.driverUpdateLater = true }
+                    }
+                }
+            }
+        case .current:
+            EmptyView()
+        }
+    }
+}
+
 extension MixerModel {
+    var driverNeedsAttention: Bool {
+        switch driver {
+        case .current: false
+        case .missing: true
+        case .different: !driverUpdateLater
+        }
+    }
+
     var hasBanners: Bool {
-        driver != .current || problem != nil || error != nil ||
+        driverNeedsAttention || problem != nil || error != nil ||
             (microphone == .denied && inputs.contains { $0.testToneRate == nil })
     }
 }

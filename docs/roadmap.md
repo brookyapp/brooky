@@ -478,14 +478,51 @@ Three directions were drawn first as mockups (a dark studio console, a light "on
 
 - Stereo strips are offered only on neighbouring channels (1–2, 2–3, …), not any two.
 - Turning the headphone mix on or off, or changing its output, restarts mixing: a moment of silence in the call, as any device change.
-- The mixes' levels and the strip names are not saved between launches, like the rest of the settings.
+- The mixes' levels and the strip names are not saved between launches, like the rest of the settings (saved since the third part).
+
+## Stage 5. The app — third part: installing and opening (December 2026)
+
+**Goal:** an app people can install like any other: drag it from a disk image, let it put the audio device in place with one password, keep the setup between launches, and be there in the menu bar after login.
+
+### What was built
+
+- **The driver inside the app.** `make app` copies the signed `Brooky.driver` into `Brooky.app/Contents/Library/Audio` before signing the app, so the app's signature seals it.
+- **Install, update and remove from the app** (`DriverInstaller.swift`, design §5). One administrator password through macOS's own dialog (`osascript … with administrator privileges`). The root steps are written in the app's code, not read from a file: copy into a staging folder in `/Library/Audio/Plug-Ins/HAL` that only root can write to, check the signature there against the driver's bundle ID, swap with the old copy, remove the former `AudioMixer.driver`, restart `coreaudiod`. Every `rm` refuses to run if the folder variable is empty.
+  - The window's banner: **Install…** when the driver is missing; **Update Now…** and **Later** when it differs from the app's. The menu bar mixer shows the missing driver with its own Install button.
+  - The Brooky menu: Install (or Reinstall) Audio Device, and Remove Audio Device after a confirmation.
+  - Mixing stops for the restart and starts again once the new driver is there (the app looks for it every half second for up to ten seconds).
+  - A build without the driver inside (Xcode's) keeps the `make install-driver` text.
+- **The setup is saved** (`MixerModel.swift`): inputs and strips, the mixes' levels, the headphone output and the last one used, and whether it was mixing, as JSON in the app's defaults, half a second after the last change. Restored at launch. If it was mixing, it starts again, but only when that asks for nothing: the microphone permission already given and the driver installed.
+- **Open at Login** (`SMAppService.mainApp`), in the Brooky menu and the menu bar mixer. Opened at login, the app closes its window and stays in the menu bar. If macOS wants the user's approval, the app says so and opens Login Items in System Settings.
+- **`make dmg`**: `build/Brooky-VERSION.dmg` with the app and a link to Applications, checked with `hdiutil verify`. Not signed with a Developer ID or notarized (no account yet), so on another Mac it needs right-click › Open the first time.
+- **Warmer light theme.** The light theme's greys leaned blue; they now lean warm, like paper. Text contrast stays above 4.5:1 on every background. The dark theme and the mixes' colours are unchanged.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `make`, `make test`, `make xcode`, `make dmg` | Build with no warnings; 612 and 441 checks pass. The app's signature verifies with the driver inside; the driver inside satisfies the requirement the installer checks; the DMG mounts with `Brooky.app` and the Applications link |
+| The install steps, run without root on a scratch folder (the exact text the app builds, less `chown` and `killall`) | An old `Brooky.driver` replaced and a former `AudioMixer.driver` removed; a driver with a changed `Info.plist` refused with "not signed as expected", the installed one left alone |
+| A saved setup restored | A setup written to the defaults (a renamed strip at −7.5 dB, Call at −3 dB) came back in the window and in the menu bar mixer |
+| The menus and banners | The Brooky menu lists Open at Login, Install Audio Device… and Remove Audio Device…; the window shows the Install banner, the menu bar mixer the missing-driver row and Open at Login |
+
+### Not checked
+
+- **The real install with a password**, the update from the old `AudioMixer.driver`, and Remove: they restart Core Audio, so they are left to the user.
+- **Open at Login** switched on, and a real login; whether macOS accepts an ad-hoc signed app as a login item without approval.
+- The DMG on another Mac (Gatekeeper with a downloaded, quarantined, ad-hoc signed app).
+- Starting again after login with the microphone permission given.
+
+### Limits
+
+- No automatic updates yet: a new version is a new DMG (design §9).
+- Not signed with a Developer ID or notarized.
 
 ## Rest of stage 5
 
 From the [design](design.md#7-roadmap), still to do:
 
-- **Presets on disk**: the whole setup saved by device UID and restored at launch; the HX Stomp preset (1–2 as one stereo strip).
-- **The driver installer inside the app** (design §5): the driver shipped in the bundle, one password, signature check, atomic swap, `coreaudiod` restart at a moment the user chooses.
+- **Presets**: named setups to switch between; the HX Stomp preset (1–2 as one stereo strip). The current setup is already saved.
 - **Devices coming and going while running**: the other devices carry on; a device that returns is picked up again, starting muted.
 - **A multi-rate driver**: 44.1 / 48 / 88.2 / 96 kHz and the configuration change that goes with it.
 - **An app's sound, or the whole system's, as an input** (a non-goal in the first design; wanted after all). A new kind of input next to devices, so a microphone and, say, a music player or a browser can be mixed into the call, with no Loopback and no change to the driver. macOS 14.2 and later can capture the sound of chosen processes, or of everything, through Core Audio process taps.
@@ -495,4 +532,4 @@ From the [design](design.md#7-roadmap), still to do:
   - A tap runs on its own clock and rate like any device, so the per-input resampler and drift controller follow it as they follow a USB device; to be measured like stage 3 (no growing latency, no drop or repeat).
   - The app's minimum stays macOS 14.0; app and system sound are offered from 14.2 on.
   - Until then the same can be done with a Loopback device added as an ordinary input (not yet tried in the app).
-- Smaller things: how app updates reach users (design §9), and opening at login so the menu bar mixer is always there.
+- **Releases**: automatic updates (Sparkle and GitHub Releases, design §9), and Developer ID signing and notarization once there is an account.

@@ -5,20 +5,21 @@ import AppKit
 import SwiftUI
 
 /// Every colour comes in a light and a dark shade; the app follows the
-/// Mac's appearance unless View › Appearance says otherwise.
+/// Mac's appearance unless View › Appearance says otherwise. The light
+/// theme's greys lean warm, like paper, not blue.
 enum Palette {
-    static let window = Color(light: 0xEEF0F3, dark: 0x121418)
+    static let window = Color(light: 0xF3F1ED, dark: 0x121418)
     static let panel = Color(light: 0xFFFFFF, dark: 0x1A1D22)
-    static let side = Color(light: 0xE6E9EE, dark: 0x16191D)
-    static let raised = Color(light: 0xE3E6EB, dark: 0x262A31)
-    static let line = Color(light: 0xD9DDE3, dark: 0x262A31)
+    static let side = Color(light: 0xEBE8E2, dark: 0x16191D)
+    static let raised = Color(light: 0xE7E3DC, dark: 0x262A31)
+    static let line = Color(light: 0xDFDAD2, dark: 0x262A31)
     /// The slot a fader runs in, and an empty meter.
-    static let groove = Color(light: 0xC9CFD8, dark: 0x0B0C0F)
-    static let tick = Color(light: 0xB4BBC6, dark: 0x343A43)
+    static let groove = Color(light: 0xD3CDC4, dark: 0x0B0C0F)
+    static let tick = Color(light: 0xBEB7AD, dark: 0x343A43)
 
-    static let text = Color(light: 0x16181D, dark: 0xE9ECF1)
-    static let secondary = Color(light: 0x4B5260, dark: 0xAAB2BF)
-    static let tertiary = Color(light: 0x666D79, dark: 0x8B93A0)
+    static let text = Color(light: 0x1D1A16, dark: 0xE9ECF1)
+    static let secondary = Color(light: 0x56504A, dark: 0xAAB2BF)
+    static let tertiary = Color(light: 0x6E675F, dark: 0x8B93A0)
     /// Text on a button filled with a mix's colour or red.
     static let onColor = Color(light: 0xFFFFFF, dark: 0x121418)
     /// Text on a strip's tag colour, which is light in both themes.
@@ -36,13 +37,13 @@ enum Palette {
     static let meterHigh = Color(light: 0xE5483D, dark: 0xFF5A4F)
 
     // Knobs and fader caps.
-    static let knobTrack = Color(light: 0xDCE0E6, dark: 0x2A2F37)
+    static let knobTrack = Color(light: 0xE2DDD5, dark: 0x2A2F37)
     static let knobBody = Color(light: 0xFFFFFF, dark: 0x2A2F37)
-    static let knobEdge = Color(light: 0xC3C9D2, dark: 0x3A404A)
+    static let knobEdge = Color(light: 0xCBC4BA, dark: 0x3A404A)
     static let capTop = Color(light: 0xFFFFFF, dark: 0x4A515C)
-    static let capMiddle = Color(light: 0xF1F3F6, dark: 0x2E333B)
-    static let capBottom = Color(light: 0xDDE1E7, dark: 0x23272E)
-    static let capEdge = Color(light: 0xBFC5CE, dark: 0x3A404A)
+    static let capMiddle = Color(light: 0xF5F3EF, dark: 0x2E333B)
+    static let capBottom = Color(light: 0xE3DFD8, dark: 0x23272E)
+    static let capEdge = Color(light: 0xC7C0B6, dark: 0x3A404A)
 
     /// Strips are told apart by a colour along their top edge.
     static let tags: [Color] = [0xF5C542, 0xEF6F8E, 0xC29BFF, 0x8FA8FF, 0x7BE0A4, 0x5AD1E0, 0xFFA77A]

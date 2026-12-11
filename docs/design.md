@@ -259,8 +259,9 @@ What the user sees:
 
 What the installer does (the OpenConnct and Splitwave scheme, both via `osascript … with administrator privileges`):
 
-- the driver ships inside the `.app`; the install script lives in the signed bundle too;
-- running as root, the script re-verifies the driver's signature, copies it next to the old one and swaps atomically;
+- the driver ships inside the `.app`, in `Contents/Library/Audio`, and the app's signature covers it;
+- the steps that run as root are written in the app's code (`DriverInstaller.swift`), not read from a script file, so nothing a user could change on disk is run with the password;
+- running as root, they copy the driver into a staging folder only root can write to, re-verify its signature there (it must be the driver's own bundle ID), then swap it with the old one;
 - restarts `coreaudiod` with `killall coreaudiod` (`launchctl kickstart` is refused since macOS 14.4, [Apple forums](https://developer.apple.com/forums/thread/748228));
 - this repeats only when the driver is updated. So the driver is kept as simple and stable as possible: the less it changes, the fewer password prompts.
 
@@ -279,7 +280,7 @@ Restarting `coreaudiod` interrupts all audio on the Mac for about a second, whic
 
 Removing the driver is one menu item ("Remove audio device") using the same mechanism.
 
-**The app.** Replacing the `.app` bundle is all an app update is; settings live in the user's Library and are untouched. How new versions reach the user is decided in stage 5; the candidates are in §9.
+**The app.** Replacing the `.app` bundle is all an app update is; settings live in the user's Library and are untouched. For now a new version is a new DMG; how updates reach the user automatically is still open (§9).
 
 For development the same holds already: `make install-driver` replaces an installed driver in place.
 
@@ -321,10 +322,10 @@ Session     rate, master clock, strips, preset
 | **2. Engine, one domain** | One input device → strips → Send into the driver; master clock = virtual device; no resampler yet | L-only/R-only test; all 8 channels in turn |
 | **3. Several devices** | Any number of input devices, each on its own clock and at its own rate; a ring, a PI controller and a sinc resampler per device | 2 hours with no growing latency or drop/repeat; resampler frequency response and distortion |
 | **4. Monitoring** | A Monitor bus on any output device, paced by that device; per-bus levels on every strip; no added delay for an input on the monitor device itself | Loop latency measured |
-| **5. MVP** | UI with strips changed live (first part done), presets, driver installer, device reconnects, multi-rate driver, an app's or the system's sound as an input | Checklist from the [research, §10](research.md#10-proposed-mvp-and-acceptance-criteria) |
+| **5. MVP** | UI with strips changed live, saved setup and driver installer (done), presets, device reconnects, multi-rate driver, an app's or the system's sound as an input | Checklist from the [research, §10](research.md#10-proposed-mvp-and-acceptance-criteria) |
 | **6. Beyond** | Device master clock (option B), multichannel virtual output for DAWs | Based on measurements |
 
-Stages 0–4 and the first part of stage 5 are detailed in the [roadmap](roadmap.md), with what was built and measured.
+Stages 0–4 and the parts of stage 5 done so far are detailed in the [roadmap](roadmap.md), with what was built and measured.
 
 ## 8. Decisions
 
@@ -341,5 +342,4 @@ Stages 0–4 and the first part of stage 5 are detailed in the [roadmap](roadmap
 ## 9. Open questions
 
 - **Apple Developer Program ($99/year)** — needed for Developer ID signing and notarization of releases. Not needed for development: an ad-hoc signed driver loads locally (see §5).
-- **Name** of the app and the virtual device. The device UIDs cannot change after the first public release.
-- **How app updates reach users** (stage 5). Sparkle is the usual answer for apps outside the Mac App Store: checks a feed, verifies a signature, replaces the app. It would be the project's first third-party dependency (MIT-licensed, used as a library, not copied). Alternatives: a Homebrew cask, or only a "new version available" link to the release page.
+- **How app updates reach users.** Sparkle is the usual answer for apps outside the Mac App Store: checks a feed, verifies a signature, replaces the app. It would be the project's first third-party dependency (MIT-licensed, used as a library, not copied). Alternatives: a Homebrew cask, or only a "new version available" link to the release page.

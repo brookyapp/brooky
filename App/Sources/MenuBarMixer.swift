@@ -13,6 +13,9 @@ struct MenuBarMixer: View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 12) {
             header
+            if model.driver == .missing {
+                driverNotice
+            }
             legend
             if model.inputs.isEmpty {
                 Text("Nothing in the mix yet. Add an input here or in the full mixer.")
@@ -48,15 +51,41 @@ struct MenuBarMixer: View {
             }
             .controlSize(.large)
             Divider()
-            Button("Quit Brooky") { NSApp.terminate(nil) }
-                .buttonStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(Palette.tertiary)
+            HStack {
+                Toggle("Open at Login", isOn: Binding(get: { model.openAtLogin },
+                                                      set: { model.setOpenAtLogin($0) }))
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.secondary)
+                Spacer()
+                Button("Quit Brooky") { NSApp.terminate(nil) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.tertiary)
+            }
         }
         .padding(14)
         .frame(width: 360)
         .background(Palette.window)
         .foregroundStyle(Palette.text)
+    }
+
+    /// Without the audio device there is nowhere to send the mix.
+    private var driverNotice: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Palette.mute)
+            Text("The audio device “\(Engine.virtualInputName)” is not installed.")
+                .font(.system(size: 12))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if DriverInstaller.canInstall {
+                Button(model.changingDriver ? "Installing…" : "Install…") { Task { await model.installDriver() } }
+                    .disabled(model.changingDriver)
+                    .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .background(Palette.mute.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var header: some View {

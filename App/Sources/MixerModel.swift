@@ -8,6 +8,7 @@ import AppKit
 import BrookyEngine
 import Foundation
 import Observation
+import ServiceManagement
 
 /// Meter levels, kept apart from the rest so that their 30 updates a second
 /// redraw only the meters.
@@ -54,11 +55,11 @@ enum MicrophoneAccess {
 @MainActor @Observable
 final class MixerModel {
     // What the user set up.
-    var inputs: [InputSettings] = [] { didSet { reconcile() } }
-    var monitorUID: String? { didSet { if monitorUID != oldValue { reconcile() } } }
+    var inputs: [InputSettings] = [] { didSet { reconcile(); scheduleSave() } }
+    var monitorUID: String? { didSet { if monitorUID != oldValue { reconcile(); scheduleSave() } } }
     /// Each bus's own level, on top of every strip's.
-    var sendLevelDb: Float = 0 { didSet { if sendLevelDb != oldValue { reconcile() } } }
-    var monitorLevelDb: Float = 0 { didSet { if monitorLevelDb != oldValue { reconcile() } } }
+    var sendLevelDb: Float = 0 { didSet { if sendLevelDb != oldValue { reconcile(); scheduleSave() } } }
+    var monitorLevelDb: Float = 0 { didSet { if monitorLevelDb != oldValue { reconcile(); scheduleSave() } } }
 
     // What the app sees.
     private(set) var devices: [AudioDevice] = []
@@ -74,6 +75,13 @@ final class MixerModel {
     private(set) var sendBus: BusInfo?
     private(set) var monitorBus: BusInfo?
     let meters = Meters()
+
+    /// Installing or removing the audio device, which waits for a password.
+    private(set) var changingDriver = false
+    /// The user put off updating the audio device until the next launch.
+    var driverUpdateLater = false
+    /// Whether macOS opens Brooky when the user logs in.
+    private(set) var openAtLogin = false
 
     /// `defaults write io.github.joeyave.brooky ShowTestDevices -bool YES`,
     /// or `--args -ShowTestDevices YES` when opening the app: offers a test
@@ -91,16 +99,33 @@ final class MixerModel {
     @ObservationIgnored private var lastMonitorUID: String?
     @ObservationIgnored private var meterTask: Task<Void, Never>?
     @ObservationIgnored private var deviceTask: Task<Void, Never>?
+    /// Whether the user wants to be mixing: set by Start, cleared by Stop,
+    /// but not when a device going away stops the session. Saved, so that
+    /// Brooky opened at login carries on where the user left it.
+    @ObservationIgnored private var wantsMixing = false { didSet { if wantsMixing != oldValue { scheduleSave() } } }
+    /// False until the saved setup is loaded, and always in previews.
+    @ObservationIgnored private var persists = false
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
 
     static let testToneUID = "test-tone-44100"
 
     init() {
         refreshDevices()
+        load()
+        persists = true
+        openAtLogin = SMAppService.mainApp.status == .enabled
         deviceTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
                 self?.refreshDevices()
             }
+        }
+        // Carry on mixing, unless that would ask for a permission or the
+        // audio device is missing: an app opened at login should not
+        // greet the user with a dialog.
+        if wantsMixing, driver != .missing,
+           microphone == .granted || !inputs.contains(where: { $0.testToneRate == nil }) {
+            Task { await start() }
         }
     }
 
@@ -233,6 +258,7 @@ final class MixerModel {
             sendBus = BusInfo(rate: made.rate(.send), bufferFrames: made.bufferFrames(.send))
             monitorBus = made.monitoring ? BusInfo(rate: made.rate(.monitor), bufferFrames: made.bufferFrames(.monitor)) : nil
             running = true
+            wantsMixing = true
             startMeters()
             // Anything changed while the session was being built.
             reconcile()
@@ -241,7 +267,11 @@ final class MixerModel {
         }
     }
 
-    func stop() {
+    /// Stops mixing. `byUser` is false when the app stops on its own (a
+    /// device went away, the set of devices changed, the audio device is
+    /// being installed), so that the user's wish to be mixing is kept.
+    func stop(byUser: Bool = true) {
+        if byUser { wantsMixing = false }
         meterTask?.cancel()
         meterTask = nil
         session?.stop()
@@ -264,7 +294,7 @@ final class MixerModel {
         if inputs.map(\.uid) != sessionInputs || monitorUID != sessionMonitor {
             // Another set of devices: the engine cannot change those while it
             // runs, so build the session anew. A moment of silence.
-            stop()
+            stop(byUser: false)
             Task { await start() }
             return
         }
@@ -293,6 +323,104 @@ final class MixerModel {
         for (key, known) in applied where !present.contains(key) {
             session.removeStrip(known.engineID)
             applied[key] = nil
+        }
+    }
+
+    // MARK: Saved setup
+
+    /// What is kept between launches, by device UID (docs/design.md, §6).
+    private struct Setup: Codable {
+        var inputs: [InputSettings]
+        var monitorUID: String?
+        var lastMonitorUID: String?
+        var sendLevelDb: Float
+        var monitorLevelDb: Float
+        var mixing: Bool
+    }
+
+    private static let setupKey = "Setup"
+
+    private func load() {
+        guard let data = UserDefaults.standard.data(forKey: Self.setupKey),
+              let setup = try? JSONDecoder().decode(Setup.self, from: data) else { return }
+        // The test tone is offered only with ShowTestDevices; without it, an
+        // input that cannot be added again would be confusing.
+        inputs = setup.inputs.filter { $0.testToneRate == nil || showTestDevices }
+        monitorUID = setup.monitorUID
+        lastMonitorUID = setup.lastMonitorUID
+        sendLevelDb = setup.sendLevelDb
+        monitorLevelDb = setup.monitorLevelDb
+        wantsMixing = setup.mixing
+    }
+
+    /// Saves half a second after the last change, so that a fader being
+    /// dragged is written once it stops.
+    private func scheduleSave() {
+        guard persists else { return }
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            self?.save()
+        }
+    }
+
+    private func save() {
+        let setup = Setup(inputs: inputs, monitorUID: monitorUID, lastMonitorUID: lastMonitorUID,
+                          sendLevelDb: sendLevelDb, monitorLevelDb: monitorLevelDb, mixing: wantsMixing)
+        if let data = try? JSONEncoder().encode(setup) {
+            UserDefaults.standard.set(data, forKey: Self.setupKey)
+        }
+    }
+
+    // MARK: The audio device
+
+    /// Installs or updates the audio device from inside the app: one
+    /// password, and all sound on the Mac stops for about a second.
+    func installDriver() async {
+        await changeDriver { try await DriverInstaller.install() }
+    }
+
+    func removeDriver() async {
+        await changeDriver { try await DriverInstaller.remove() }
+    }
+
+    private func changeDriver(_ change: () async throws -> Bool) async {
+        guard !changingDriver else { return }
+        changingDriver = true
+        defer { changingDriver = false }
+        error = nil
+        let wasMixing = wantsMixing
+        // Core Audio restarts, which would end the session anyway.
+        if running { stop(byUser: false) }
+        do {
+            guard try await change() else { return }   // cancelled
+            // Core Audio takes a moment to come back with the new device.
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(500))
+                refreshDevices()
+                if driver == .current { break }
+            }
+            driverUpdateLater = false
+            if wasMixing, driver != .missing { await start() }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    // MARK: Open at login
+
+    func setOpenAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            self.error = "Could not change whether Brooky opens at login: \(error.localizedDescription)"
+        }
+        let status = SMAppService.mainApp.status
+        openAtLogin = status == .enabled
+        if on, status == .requiresApproval {
+            error = "macOS wants you to allow Brooky in System Settings › General › Login Items."
+            SMAppService.openSystemSettingsLoginItems()
         }
     }
 
@@ -338,7 +466,7 @@ final class MixerModel {
         if let problem = session.problem {
             // A device went away or changed its rate: this session cannot go
             // on. Say why, and leave starting again to the user.
-            stop()
+            stop(byUser: false)
             self.problem = problem
             refreshDevices()
             return

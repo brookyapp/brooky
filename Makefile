@@ -14,6 +14,7 @@
 #   make uninstall-driver  remove it again (sudo)
 #   make app               build build/Brooky.app: the SwiftUI app (universal, ad-hoc signed)
 #   make run-app           build it and open it
+#   make dmg               build build/Brooky-VERSION.dmg: the app to drag into Applications
 #   make xcode             build the app from App/Brooky.xcodeproj instead (Debug, needs Xcode)
 
 ARCHS          ?= arm64 x86_64
@@ -46,6 +47,7 @@ BUILD   := build
 DRIVER  := $(BUILD)/$(DRIVER_NAME).driver
 DRIVER_BIN   := $(DRIVER)/Contents/MacOS/$(DRIVER_NAME)
 DRIVER_PLIST := $(DRIVER)/Contents/Info.plist
+DRIVER_SIGNED := $(DRIVER)/Contents/_CodeSignature/CodeResources
 HARNESS := $(BUILD)/hal-harness
 PROBE   := $(BUILD)/probe
 MIXER   := $(BUILD)/mixer
@@ -54,6 +56,9 @@ APP_BIN      := $(APP)/Contents/MacOS/$(APP_EXECUTABLE)
 APP_PLIST    := $(APP)/Contents/Info.plist
 APP_SIGNED   := $(APP)/Contents/_CodeSignature/CodeResources
 APP_ICON     := $(APP)/Contents/Resources/AppIcon.icns
+# The driver ships inside the app, which installs it (docs/design.md, §5).
+APP_DRIVER   := $(APP)/Contents/Library/Audio/$(DRIVER_NAME).driver
+DMG          := $(BUILD)/$(APP_EXECUTABLE)-$(APP_VERSION).dmg
 
 ARCH_FLAGS := $(foreach a,$(ARCHS),-arch $(a))
 CFLAGS := -std=c11 -Wall -Wextra -Werror -O2 -g \
@@ -91,7 +96,7 @@ ENGINE_TESTS := $(BUILD)/engine-tests-sanitized
 ENGINE_TEST_FLAGS := $(filter-out $(ARCH_FLAGS),$(CXXFLAGS)) -fsanitize=$(SANITIZE) -fno-sanitize-recover=all
 endif
 
-.PHONY: all test driver test-driver test-engine test-engine-long mixer probe test-e2e sign install-driver uninstall-driver app run-app xcode clean FORCE
+.PHONY: all test driver test-driver test-engine test-engine-long mixer probe test-e2e sign install-driver uninstall-driver app run-app dmg xcode clean FORCE
 
 all: driver $(HARNESS) $(PROBE) $(MIXER) app
 
@@ -176,7 +181,14 @@ $(APP_ICON): App/Resources/AppIcon.icns
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(APP_SIGNED): $(APP_BIN) $(APP_PLIST) $(APP_ICON) App/Brooky.entitlements
+# The signed driver, copied whole; signed before the app, which seals it.
+$(APP_DRIVER)/Contents/Info.plist: $(DRIVER_SIGNED)
+	rm -rf $(APP_DRIVER)
+	@mkdir -p $(dir $(APP_DRIVER))
+	ditto $(DRIVER) $(APP_DRIVER)
+	touch $@
+
+$(APP_SIGNED): $(APP_BIN) $(APP_PLIST) $(APP_ICON) $(APP_DRIVER)/Contents/Info.plist App/Brooky.entitlements
 	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime --timestamp=none \
 	    --entitlements App/Brooky.entitlements $(APP)
 	codesign --verify --strict $(APP)
@@ -185,6 +197,19 @@ app: $(APP_SIGNED)
 
 run-app: app
 	open $(APP)
+
+# A disk image with the app and a link to Applications. Not signed or
+# notarized yet: that needs a Developer ID (docs/design.md, §9).
+dmg: $(DMG)
+
+$(DMG): $(APP_SIGNED)
+	rm -rf $(BUILD)/dmg $@
+	mkdir -p $(BUILD)/dmg
+	ditto $(APP) $(BUILD)/dmg/$(APP_EXECUTABLE).app
+	ln -s /Applications $(BUILD)/dmg/Applications
+	hdiutil create -quiet -volname "$(APP_NAME)" -srcfolder $(BUILD)/dmg -fs HFS+ -format UDZO -ov $@
+	rm -rf $(BUILD)/dmg
+	hdiutil verify -quiet $@
 
 # The same app from App/Brooky.xcodeproj, Debug, with the SwiftUI previews
 # compiled in: checks that the Xcode project still builds.
@@ -201,7 +226,9 @@ $(BUILD):
 test-driver: driver $(HARNESS)
 	$(HARNESS) $(DRIVER)
 
-sign: driver
+sign: $(DRIVER_SIGNED)
+
+$(DRIVER_SIGNED): $(DRIVER_BIN) $(DRIVER_PLIST)
 	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime --timestamp=none $(DRIVER)
 	codesign --verify --strict --verbose=2 $(DRIVER)
 
