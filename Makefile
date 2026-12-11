@@ -9,19 +9,26 @@
 #   make mixer             build build/mixer: the engine as a command-line tool
 #   make probe             build build/probe: end-to-end check of the installed driver
 #   make test-e2e          route test audio through the installed driver and check it
-#   make sign              sign the driver (SIGN_IDENTITY, default ad-hoc "-")
+#   make signing-cert      make the certificate builds are signed with (once per Mac)
+#   make sign              sign the driver (SIGN_IDENTITY: that certificate, else ad-hoc "-")
 #   make install-driver    sign, then install into /Library/Audio/Plug-Ins/HAL (sudo)
 #   make uninstall-driver  remove it again (sudo)
-#   make app               build build/Brooky.app: the SwiftUI app (universal, ad-hoc signed)
+#   make app               build build/Brooky.app: the SwiftUI app (universal)
 #   make run-app           build it and open it
 #   make dmg               build build/Brooky-VERSION.dmg: the app to drag into Applications
 #   make xcode             build the app from App/Brooky.xcodeproj instead (Debug, needs Xcode)
 #   make update-key        make the key that signs updates (once, kept in your keychain)
 #   make release           build/release: the zip and dmg of this version, and the appcast
-#   make publish           put build/release on GitHub as release vVERSION (needs gh)
+#   make dist              build/dist: the site and the Homebrew tap of this version
+#   make publish           publish them, and the release vVERSION (needs gh)
 
 ARCHS          ?= arm64 x86_64
-SIGN_IDENTITY  ?= -
+# What builds are signed with: the certificate from make signing-cert when this
+# Mac has it, so that macOS keeps the app's permissions from one version to the
+# next (docs/design.md, §9); otherwise ad-hoc. A Developer ID can be named here.
+LOCAL_IDENTITY := Brooky Local Signing
+SIGN_KEYCHAIN  := $(HOME)/Library/Keychains/brooky-signing.keychain-db
+SIGN_IDENTITY  ?= $(if $(wildcard $(SIGN_KEYCHAIN)),$(LOCAL_IDENTITY),-)
 MIN_MACOS      := 14.0
 
 IDENTITY := Shared/Identity.h
@@ -43,7 +50,7 @@ APP_BUNDLE_ID       := $(call setting,PRODUCT_BUNDLE_IDENTIFIER)
 APP_VERSION         := $(call setting,MARKETING_VERSION)
 APP_BUILD_NUMBER    := $(call setting,CURRENT_PROJECT_VERSION)
 UPDATE_KEY          := $(call setting,SPARKLE_PUBLIC_KEY)
-FEED_URL            := $(call setting,SPARKLE_FEED_URL)
+FEED_URL            := $(subst /$$()/,//,$(call setting,SPARKLE_FEED_URL))
 ifneq ($(call setting,MACOSX_DEPLOYMENT_TARGET),$(MIN_MACOS))
 $(error MACOSX_DEPLOYMENT_TARGET in $(APP_CONFIG) is not MIN_MACOS ($(MIN_MACOS)))
 endif
@@ -75,9 +82,32 @@ SPARKLE         := $(BUILD)/sparkle-$(SPARKLE_VERSION)
 SPARKLE_BIN     := $(SPARKLE)/Sparkle.framework/Versions/B/Sparkle
 APP_SPARKLE     := $(APP)/Contents/Frameworks/Sparkle.framework
 
-# Where releases are published; the app looks for updates at FEED_URL.
+# Where releases are published (docs/design.md, §9). The code stays private;
+# what users get is public, in the GitHub organization ORG:
+#   ORG/ORG.github.io  the site: the page, install.sh, and appcast.xml, where
+#                      the app looks for updates (SPARKLE_FEED_URL)
+#   ORG/homebrew-tap   the Homebrew cask, and each version's zip and dmg as
+#                      its releases
+# Every version also goes to this repository's private releases, the archive.
+ORG          := brookyapp
+SITE_REPO    := $(ORG)/$(ORG).github.io
+TAP_REPO     := $(ORG)/homebrew-tap
 GITHUB_REPO  := joeyave/macos-audio-mixer
+SITE_URL     := https://$(ORG).github.io
+DOWNLOADS    := https://github.com/$(TAP_REPO)/releases/download/v$(APP_VERSION)
 RELEASE      := $(BUILD)/release
+RELEASE_ZIP  := $(RELEASE)/$(APP_EXECUTABLE)-$(APP_VERSION).zip
+RELEASE_DMG  := $(RELEASE)/$(notdir $(DMG))
+NOTES        := docs/releases/$(APP_VERSION).md
+DIST         := $(BUILD)/dist
+
+# Signing with something else signs everything again.
+SIGN_STAMP := $(BUILD)/sign-identity
+ifeq ($(SIGN_IDENTITY),$(LOCAL_IDENTITY))
+UNLOCK := scripts/make-signing-cert.sh --unlock
+else
+UNLOCK := true
+endif
 
 ARCH_FLAGS := $(foreach a,$(ARCHS),-arch $(a))
 CFLAGS := -std=c11 -Wall -Wextra -Werror -O2 -g \
@@ -117,7 +147,7 @@ ENGINE_TESTS := $(BUILD)/engine-tests-sanitized
 ENGINE_TEST_FLAGS := $(filter-out $(ARCH_FLAGS),$(CXXFLAGS)) -fsanitize=$(SANITIZE) -fno-sanitize-recover=all
 endif
 
-.PHONY: all test driver test-driver test-engine test-engine-long mixer probe test-e2e sign install-driver uninstall-driver app run-app dmg xcode \
+.PHONY: all test driver test-driver test-engine test-engine-long mixer probe test-e2e signing-cert sign install-driver uninstall-driver app run-app dmg xcode dist \
         update-key release publish clean FORCE
 
 all: driver $(HARNESS) $(PROBE) $(MIXER) app
@@ -223,7 +253,8 @@ $(APP_DRIVER)/Contents/Info.plist: $(DRIVER_SIGNED)
 
 # Sparkle without its XPC services, which only a sandboxed app uses, signed
 # again the way the app is, innermost first.
-$(APP_SPARKLE)/Versions/B/Sparkle: $(SPARKLE_BIN)
+$(APP_SPARKLE)/Versions/B/Sparkle: $(SPARKLE_BIN) $(SIGN_STAMP)
+	@$(UNLOCK)
 	rm -rf $(APP_SPARKLE)
 	@mkdir -p $(dir $(APP_SPARKLE))
 	ditto $(SPARKLE)/Sparkle.framework $(APP_SPARKLE)
@@ -234,18 +265,20 @@ $(APP_SPARKLE)/Versions/B/Sparkle: $(SPARKLE_BIN)
 	touch $@
 
 # Under the hardened runtime a process loads only frameworks signed by its own
-# team, and an ad-hoc signature has no team: an ad-hoc build may not load
-# Sparkle unless that check is off. A Developer ID build keeps it on.
+# team. Neither an ad-hoc signature nor our own certificate has a team, so
+# such a build may not load Sparkle unless that check is off. A Developer ID
+# build keeps it on.
 APP_ENTITLEMENTS := $(BUILD)/$(APP_EXECUTABLE).entitlements
 
 $(APP_ENTITLEMENTS): App/Brooky.entitlements FORCE | $(BUILD)
 	cp App/Brooky.entitlements $@.tmp
-	@if [ "$(SIGN_IDENTITY)" = "-" ]; then \
-	    /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' $@.tmp; fi
+	@case "$(SIGN_IDENTITY)" in "Developer ID"*) ;; *) \
+	    /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' $@.tmp;; esac
 	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
 $(APP_SIGNED): $(APP_BIN) $(APP_PLIST) $(APP_ICON) $(APP_DRIVER)/Contents/Info.plist $(APP_SPARKLE)/Versions/B/Sparkle \
-               $(APP_ENTITLEMENTS)
+               $(APP_ENTITLEMENTS) $(SIGN_STAMP)
+	@$(UNLOCK)
 	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime --timestamp=none \
 	    --entitlements $(APP_ENTITLEMENTS) $(APP)
 	codesign --verify --strict $(APP)
@@ -282,24 +315,56 @@ update-key: $(SPARKLE_BIN)
 	@echo "The public key is in $(APP_CONFIG) now: commit it."
 
 # The zip is what the app downloads to update itself, the dmg is for a first
-# install. Raise MARKETING_VERSION and CURRENT_PROJECT_VERSION before each one.
+# install. Raise MARKETING_VERSION and CURRENT_PROJECT_VERSION before each one,
+# and write docs/releases/VERSION.md: the release notes, which the app also
+# shows when it offers the update.
 release: $(DMG)
 	@test -n "$(UPDATE_KEY)" || { echo "There is no update key yet: run make update-key." >&2; exit 1; }
+	@test "$(FEED_URL)" = "$(SITE_URL)/appcast.xml" || \
+	    { echo "SPARKLE_FEED_URL in $(APP_CONFIG) is not $(SITE_URL)/appcast.xml." >&2; exit 1; }
+	@test -f $(NOTES) || { echo "Write $(NOTES) first." >&2; exit 1; }
 	rm -rf $(RELEASE)
 	mkdir -p $(RELEASE)
-	ditto -c -k --sequesterRsrc --keepParent $(APP) $(RELEASE)/$(APP_EXECUTABLE)-$(APP_VERSION).zip
-	$(SPARKLE)/bin/generate_appcast \
-	    --download-url-prefix https://github.com/$(GITHUB_REPO)/releases/download/v$(APP_VERSION)/ \
-	    --link https://github.com/$(GITHUB_REPO)/releases $(RELEASE)
-	cp $(DMG) $(RELEASE)/
+	ditto -c -k --sequesterRsrc --keepParent $(APP) $(RELEASE_ZIP)
+	cp $(NOTES) $(RELEASE_ZIP:.zip=.md)
+	$(SPARKLE)/bin/generate_appcast --embed-release-notes \
+	    --download-url-prefix $(DOWNLOADS)/ --link $(SITE_URL)/ $(RELEASE)
+	rm $(RELEASE_ZIP:.zip=.md)
+	cp $(DMG) $(RELEASE_DMG)
 	ls -l $(RELEASE)
 
-# The release's text is docs/releases/VERSION.md.
-publish:
+# build/dist: the site and the tap as they will be published, made from
+# Distribution/ with this version's addresses and digests filled in.
+FILL = sed -e 's|@VERSION@|$(APP_VERSION)|g' -e 's|@MIN_MACOS@|$(MIN_MACOS)|g' \
+           -e 's|@BUNDLE_ID@|$(APP_BUNDLE_ID)|g' \
+           -e 's|@ZIP_URL@|$(DOWNLOADS)/$(notdir $(RELEASE_ZIP))|g' \
+           -e 's|@DMG_URL@|$(DOWNLOADS)/$(notdir $(RELEASE_DMG))|g' \
+           -e "s|@ZIP_SHA256@|$$(shasum -a 256 $(RELEASE_ZIP) | cut -d' ' -f1)|g" \
+           -e "s|@DMG_SHA256@|$$(shasum -a 256 $(RELEASE_DMG) | cut -d' ' -f1)|g"
+
+dist:
 	@test -f $(RELEASE)/appcast.xml || { echo "Run make release first." >&2; exit 1; }
-	@test -f docs/releases/$(APP_VERSION).md || { echo "Write docs/releases/$(APP_VERSION).md first." >&2; exit 1; }
+	rm -rf $(DIST)
+	mkdir -p $(DIST)/site $(DIST)/tap/Casks
+	$(FILL) Distribution/site/index.html > $(DIST)/site/index.html
+	$(FILL) Distribution/site/install.sh > $(DIST)/site/install.sh
+	sips -Z 256 App/Icon/AppIcon-1024.png --out $(DIST)/site/icon.png >/dev/null
+	cp $(RELEASE)/appcast.xml $(DIST)/site/
+	@# Served as they are, without GitHub Pages' Jekyll.
+	touch $(DIST)/site/.nojekyll
+	$(FILL) Distribution/tap/Casks/brooky.rb > $(DIST)/tap/Casks/brooky.rb
+	cp Distribution/tap/README.md $(DIST)/tap/
+	@! grep -rnI '@[A-Z0-9_]*@' $(DIST) || { echo "Something in $(DIST) was not filled in." >&2; exit 1; }
+
+# Needs gh, logged in with access to ORG. The tap first, then its release with
+# the files, then the site, whose appcast tells installed copies to update.
+publish: dist
+	scripts/publish-repo.sh $(TAP_REPO) $(DIST)/tap "$(APP_NAME) $(APP_VERSION)"
+	gh release create v$(APP_VERSION) --repo $(TAP_REPO) --target main --title "$(APP_NAME) $(APP_VERSION)" \
+	    --notes-file $(NOTES) $(RELEASE_ZIP) $(RELEASE_DMG)
+	scripts/publish-repo.sh $(SITE_REPO) $(DIST)/site "$(APP_NAME) $(APP_VERSION)"
 	gh release create v$(APP_VERSION) --repo $(GITHUB_REPO) --target main --title "$(APP_NAME) $(APP_VERSION)" \
-	    --notes-file docs/releases/$(APP_VERSION).md $(RELEASE)/*.zip $(RELEASE)/*.dmg $(RELEASE)/appcast.xml
+	    --notes-file $(NOTES) $(RELEASE_ZIP) $(RELEASE_DMG) $(RELEASE)/appcast.xml
 
 # The same app from App/Brooky.xcodeproj, Debug, with the SwiftUI previews
 # compiled in: checks that the Xcode project still builds.
@@ -313,12 +378,20 @@ test-e2e: $(MIXER) $(PROBE)
 $(BUILD):
 	mkdir -p $@
 
+$(SIGN_STAMP): FORCE | $(BUILD)
+	@echo '$(SIGN_IDENTITY)' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
+
+signing-cert:
+	scripts/make-signing-cert.sh
+
 test-driver: driver $(HARNESS)
 	$(HARNESS) $(DRIVER)
 
 sign: $(DRIVER_SIGNED)
 
-$(DRIVER_SIGNED): $(DRIVER_BIN) $(DRIVER_PLIST)
+$(DRIVER_SIGNED): $(DRIVER_BIN) $(DRIVER_PLIST) $(SIGN_STAMP)
+	@$(UNLOCK)
 	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime --timestamp=none $(DRIVER)
 	codesign --verify --strict --verbose=2 $(DRIVER)
 

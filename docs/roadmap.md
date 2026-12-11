@@ -569,7 +569,9 @@ Three directions were drawn first as mockups (a dark studio console, a light "on
 - **Picking it up again**: `Session::reopenInput()` / `reopenMonitor()` attach to the device again under the same UID while everything else keeps running, provided it came back with the same rate and channels. The app tries every half second once the device is listed again. An input comes back muted and fades in (over the usual 10 ms ramp) once its sound flows, so it does not start with a click. A device that came back different, after three failed tries, gets a rebuilt session: a moment of silence.
 - **Starting without a device**: Start mixes the inputs that are there; one that is missing joins when it turns up (the session is rebuilt then). The headphone mix likewise waits for its device.
 - If the session does end (driver gone), the app rebuilds it once without what is missing; only if that fails within five seconds does it stop and say why.
-- **Updates with Sparkle 2.10.1** (design §9). `make app` downloads it, checks the digest, embeds the framework without its XPC services (only sandboxed apps use them) and signs it like the app. Brooky › Check for Updates…; Sparkle offers automatic checks from the second launch. `make update-key`, `make release` (zip, dmg, `appcast.xml` signed with the key) and `make publish` (a GitHub release). The app has an updater only when built with the key.
+- **Updates with Sparkle 2.10.1** (design §9). `make app` downloads it, checks the digest, embeds the framework without its XPC services (only sandboxed apps use them) and signs it like the app. Brooky › Check for Updates…; Sparkle offers automatic checks from the second launch. `make update-key`, `make release` (zip, dmg, `appcast.xml` signed with the key) and `make publish` (below). The app has an updater only when built with the key.
+- **Publishing** (design §9): `make dist` fills in `Distribution/`, and `make publish` pushes it to the public GitHub organization brookyapp: the site brookyapp.github.io (page, `install.sh`, `appcast.xml`) and the Homebrew tap, whose releases hold the zip and dmg; then a private release here as the archive. `install.sh` checks the zip's sha256 and the app's signature and installs without quarantine; the cask removes the quarantine after Homebrew checks its sha256, and on uninstall removes the driver too.
+- **One signature for every build**: `make signing-cert` makes a certificate, "Brooky Local Signing", in a keychain of its own; when it is there, `make` signs with it instead of ad hoc, so macOS keeps Brooky's permissions across updates.
 - The input heading is now as wide as its strips: a long device name is cut short, with the full name in its tooltip, instead of leaving a gap after a single strip.
 
 ### Verification
@@ -583,16 +585,19 @@ Three directions were drawn first as mockups (a dark studio console, a light "on
 | **A whole update**, with a test app built the same way (own bundle ID, a throwaway key, an appcast served from this Mac) | Version 1 found 2, downloaded, installed and relaunched as 2; the installed app's signature verifies |
 | An update signed with another key | Refused: "The update is improperly signed"; version 1 stayed |
 | `make release` with no key | Stops: "There is no update key yet" |
+| **A whole update between two builds signed with the certificate**, the same test app | Installed and relaunched as version 2; still signed "Brooky Local Signing" |
+| `install.sh` against a local copy of the zip, into a scratch folder | Installed, no quarantine attribute, signed with the certificate, feed brookyapp.github.io; with one byte added to the zip it stops: "the download is not the published archive", nothing installed |
+| The cask, `brew style` | No offenses |
 
 ### Not checked
 
 - Unplugging a real device while the Brooky app mixes, and the fade-in when it is back: the engine part was tried with made-up devices, the app's side was not run.
-- A real release: no key has been made and nothing has been published yet.
+- An update from one published version to the next: 0.1.0 is the first, so there is nothing to update to yet.
 
 ### Limits
 
-- After an update macOS may ask again for microphone and System Audio Recording permission (ad-hoc signing, design §9).
-- The first install from the DMG still needs right-click › Open; updates after that do not.
+- The first install from a DMG downloaded in a browser still needs Open Anyway; `install.sh`, Homebrew and updates do not.
+- Whether macOS really keeps the permissions across an update signed with the same certificate is expected from how it identifies apps (by the designated requirement), but not seen yet: there has been no second published version.
 
 ## Rest of stage 5
 

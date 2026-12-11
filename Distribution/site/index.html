@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brooky — a mixer for calls on the Mac</title>
+<meta name="description" content="Mix your microphone, an audio interface and the sound of apps into one input for Zoom, Teams, OBS or a browser.">
+<link rel="icon" type="image/png" href="icon.png">
+<style>
+  :root {
+    --window: #F3F1ED; --panel: #FFFFFF; --line: #DFDAD2;
+    --text: #1D1A16; --secondary: #56504A; --tertiary: #6E675F;
+    --call: #C2560A; --on-call: #FFFFFF; --ears: #0A7EA0;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --window: #121418; --panel: #1A1D22; --line: #262A31;
+      --text: #E9ECF1; --secondary: #AAB2BF; --tertiary: #8B93A0;
+      --call: #FF8A3D; --on-call: #121418; --ears: #38C8E8;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--window); color: var(--text);
+    font: 17px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  }
+  main { max-width: 680px; margin: 0 auto; padding: 64px 24px 48px; }
+  header { display: flex; align-items: center; gap: 20px; margin-bottom: 28px; }
+  header img { width: 96px; height: 96px; }
+  h1 { font-size: 40px; line-height: 1.1; margin: 0; letter-spacing: -0.02em; }
+  .tagline { margin: 4px 0 0; color: var(--secondary); font-size: 19px; }
+  p { margin: 0 0 16px; }
+  .download { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin: 32px 0 8px; }
+  .button {
+    display: inline-block; padding: 12px 24px; border-radius: 10px;
+    background: var(--call); color: var(--on-call); font-weight: 600; text-decoration: none;
+  }
+  .button:hover { filter: brightness(1.08); }
+  .button:focus-visible { outline: 3px solid var(--ears); outline-offset: 3px; }
+  .meta { color: var(--tertiary); font-size: 15px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 24px 28px; margin-top: 28px; }
+  h2 { font-size: 20px; margin: 0 0 12px; }
+  ol, ul { margin: 0; padding-left: 22px; }
+  li { margin-bottom: 8px; }
+  li:last-child { margin-bottom: 0; }
+  code { font: 15px ui-monospace, "SF Mono", Menlo, monospace; }
+  pre { margin: 0 0 16px; padding: 12px 16px; border-radius: 10px; background: var(--window); border: 1px solid var(--line); overflow-x: auto; }
+  pre:last-child { margin-bottom: 0; }
+  a { color: var(--call); }
+  .path { font-weight: 600; }
+  footer { margin-top: 40px; color: var(--tertiary); font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icon.png" alt="">
+    <div>
+      <h1>Brooky</h1>
+      <p class="tagline">A mixer for calls on the Mac.</p>
+    </div>
+  </header>
+
+  <p>Brooky mixes your microphone, an audio interface, apps and the whole Mac into one input, <strong>Brooky Out</strong>. Choose it as the microphone in Zoom, Teams, OBS or a browser. A separate mix goes to your headphones, so you hear what you need and the call hears what it should.</p>
+
+  <div class="download">
+    <a class="button" href="@DMG_URL@">Download Brooky @VERSION@</a>
+    <span class="meta">macOS @MIN_MACOS@ or later · Apple silicon and Intel</span>
+  </div>
+
+  <section>
+    <h2>Installing</h2>
+    <ol>
+      <li>Open the downloaded file and drag Brooky into Applications.</li>
+      <li>Open Brooky. This early version is not notarized by Apple yet, so macOS stops it the first time. Go to <span class="path">System Settings › Privacy &amp; Security</span>, scroll down and click <span class="path">Open Anyway</span>. On macOS 14 you can instead right-click Brooky and choose <span class="path">Open</span>.</li>
+      <li>Brooky offers to install its audio device. That asks for your administrator password and restarts the Mac's sound for a moment.</li>
+      <li>Add your inputs, then pick <strong>Brooky Out</strong> as the microphone in your call app. Mixing starts by itself when the call app listens.</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Or in Terminal</h2>
+    <p>One command downloads Brooky, checks it and puts it in Applications, without the first-start step:</p>
+    <pre><code>curl -fsSL https://brookyapp.github.io/install.sh | bash</code></pre>
+    <p>With <a href="https://brew.sh">Homebrew</a>:</p>
+    <pre><code>brew install --cask brookyapp/tap/brooky</code></pre>
+  </section>
+
+  <section>
+    <h2>What it does</h2>
+    <ul>
+      <li>Devices, apps (macOS 14.2 and later) and the whole Mac as inputs, each with strips: channels, pan, level into the call and into your headphones, mute, fader and meters.</li>
+      <li>A device unplugged during a call falls silent while the rest goes on, and joins again when it is back.</li>
+      <li>A small mixer in the menu bar, light and dark, and your setup kept between launches.</li>
+      <li>Updates itself: <span class="path">Brooky › Check for Updates…</span></li>
+    </ul>
+  </section>
+
+  <footer>Brooky @VERSION@</footer>
+</main>
+</body>
+</html>

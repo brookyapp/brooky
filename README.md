@@ -2,7 +2,7 @@
 
 An open-source audio mixer for macOS: several physical audio sources → channel selection and mixing → a virtual audio input for Zoom, OBS, DAWs and any other app.
 
-**Status: early development.** The virtual-device driver works (stage 1), and an engine mixes several input devices into it, each on its own clock and at its own sample rate, with a separate monitor mix on headphones or speakers (stages 2–4). The Brooky app drives the engine from a console window or a mixer in the menu bar, in light and dark: add devices, build strips, set levels with faders and knobs while listening, watch the meters (stage 5). The app installs its driver, keeps mixing when a device is unplugged and picks it up when it is back, and updates itself from GitHub releases. Presets are still to come. See the [design](docs/design.md) and the [roadmap](docs/roadmap.md).
+**Status: early development.** The virtual-device driver works (stage 1), and an engine mixes several input devices into it, each on its own clock and at its own sample rate, with a separate monitor mix on headphones or speakers (stages 2–4). The Brooky app drives the engine from a console window or a mixer in the menu bar, in light and dark: add devices, build strips, set levels with faders and knobs while listening, watch the meters (stage 5). The app installs its driver, keeps mixing when a device is unplugged and picks it up when it is back, and updates itself. Install it from [brookyapp.github.io](https://brookyapp.github.io), with `curl -fsSL https://brookyapp.github.io/install.sh | bash`, or with `brew install --cask brookyapp/tap/brooky`. Presets are still to come. See the [design](docs/design.md) and the [roadmap](docs/roadmap.md).
 
 ## Why
 
@@ -47,19 +47,22 @@ The first `make app` downloads [Sparkle](https://sparkle-project.org) 2.10.1 fro
 Releasing, for the maintainer:
 
 ```bash
+make signing-cert  # once per Mac: the certificate builds are signed with, in a keychain of its own
 make update-key    # once: the key that signs updates goes into the login keychain, its public half into App/Brooky.xcconfig
 make release       # build/release: Brooky-VERSION.zip (the update), the dmg (a first install) and appcast.xml
-make publish       # a GitHub release vVERSION with those three files and docs/releases/VERSION.md as its text
+make publish       # the site, the Homebrew tap and the downloads on GitHub, and a private release vVERSION as the archive
 ```
 
-Raise `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `App/Brooky.xcconfig` before each release. The app looks for `appcast.xml` in the latest release.
+Raise `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `App/Brooky.xcconfig` before each release, and write `docs/releases/VERSION.md`, which the app also shows when it offers the update. What users get is public, in the GitHub organization [brookyapp](https://github.com/brookyapp); this repository stays private. `Distribution/` holds both public repositories as templates that `make dist` fills in: `brookyapp.github.io` (the page, `install.sh`, and `appcast.xml`, where the app looks for updates) and `homebrew-tap` (the cask; its releases hold each version's zip and dmg). `make publish` needs `gh`, logged in with access to the organization.
 
-The DMG is not signed with a Developer ID or notarized yet, so on another Mac it opens only after right-click › Open (or System Settings › Privacy & Security › Open Anyway).
+Builds are signed with the certificate from `make signing-cert`, the same in every build, so macOS keeps Brooky's microphone and System Audio Recording permissions across updates. Keep a copy of it (`scripts/make-signing-cert.sh --export FILE`) and of the update key: with a new certificate every user is asked for the permissions again, and without the key there are no more updates. Without the certificate, builds are signed ad hoc.
+
+The app is not signed with a Developer ID or notarized yet, so a dmg downloaded in a browser opens only after System Settings › Privacy & Security › Open Anyway (or right-click › Open on macOS 14). `install.sh` and the cask skip that: what curl downloads is not quarantined, and the cask removes the quarantine after checking the download's sha256.
 
 The app installs the driver itself (below). Without the app, installing the development driver needs an administrator password and briefly restarts Core Audio. Running it again later updates the installed driver in place.
 
 ```bash
-make install-driver     # ad-hoc sign, copy to /Library/Audio/Plug-Ins/HAL, restart coreaudiod
+make install-driver     # sign, copy to /Library/Audio/Plug-Ins/HAL, restart coreaudiod
 make test-e2e           # route test audio through the installed driver: every channel, the resampler, the monitor bus
 make uninstall-driver
 ```
