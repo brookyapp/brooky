@@ -3,7 +3,19 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'Distribution/site/**'
+      - 'docs/**'
+      - 'notes/**'
+      - '*.md'
+      - '.github/workflows/site.yml'
   pull_request:
+    paths-ignore:
+      - 'Distribution/site/**'
+      - 'docs/**'
+      - 'notes/**'
+      - '*.md'
+      - '.github/workflows/site.yml'
 
 permissions:
   contents: read

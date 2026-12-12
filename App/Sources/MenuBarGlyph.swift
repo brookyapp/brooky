@@ -4,6 +4,7 @@
 
 import AppKit
 
+@MainActor
 enum MenuBarGlyph {
     static let image: NSImage = {
         let size = NSSize(width: 18, height: 18)
