@@ -10,8 +10,8 @@ export const description =
 
 export const headline = 'Mix your mic, instruments and apps into one call microphone';
 export const lead =
-  'Brooky combines your microphone, the channels of an audio interface, apps and the sound of your Mac into ' +
-  'Brooky Out, a microphone you pick in Zoom, Teams, OBS or a browser. You hear your own mix in headphones.';
+  'Brooky combines your microphone, any channels from a multichannel audio interface, apps and the sound of your Mac into ' +
+  'Brooky Out, an uncompressed 48 kHz stereo microphone you pick in Zoom, Teams, OBS or a browser. You hear your own mix in headphones.';
 
 export const worksWith = ['Zoom', 'Microsoft Teams', 'Google Meet', 'OBS', 'any app that lets you choose a microphone'];
 
@@ -24,7 +24,7 @@ export const steps = [
 export const features = [
   {
     title: 'Channel by channel',
-    text: 'Take a mono channel or a stereo pair from any input of an interface. Every strip has pan or balance, a fader, mute and meters.',
+    text: 'Works with audio interfaces of any channel count: take any mono channel or stereo pair, not just inputs 1–2. Every strip has pan or balance, a fader, mute and meters.',
   },
   {
     title: 'Starts with the call',
@@ -36,7 +36,7 @@ export const features = [
   },
   {
     title: 'Different devices together',
-    text: 'A USB interface and the built-in microphone, each on its own clock and sample rate, play in one mix.',
+    text: 'A USB interface and the built-in microphone, each on its own clock and sample rate, play in one uncompressed 48 kHz stereo mix with clean drift resampling.',
   },
   {
     title: 'Its own audio device',
@@ -80,7 +80,7 @@ export const faq = [
   },
   {
     q: 'Which Macs does it run on?',
-    a: 'macOS 14 Sonoma or later, on Apple silicon and Intel. Brooky Out runs at 48 kHz.',
+    a: 'macOS 14 Sonoma or later, on Apple silicon and Intel. Brooky Out outputs uncompressed 48 kHz stereo PCM.',
   },
   {
     q: 'Why does macOS stop Brooky the first time I open it?',

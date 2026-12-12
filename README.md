@@ -3,8 +3,8 @@
   <h1>Brooky</h1>
   <p><strong>A free, native macOS audio mixer for calls.</strong></p>
   <p>
-    Mix your microphone, audio interface channels, individual apps, and system audio into one virtual microphone
-    for Zoom, Teams, Google Meet, OBS, Discord, and browser calls — with a separate mix for your headphones.
+    Mix your microphone, any channels from multichannel audio interfaces, individual apps, and system audio into one
+    uncompressed 48 kHz stereo virtual microphone for Zoom, Teams, Google Meet, OBS, Discord, and browser calls — with a separate mix for your headphones.
   </p>
   <p>
     <a href="https://brookyapp.github.io">Website</a> ·
@@ -70,7 +70,7 @@ curl -fsSL https://brookyapp.github.io/install.sh | bash
 ## Features
 
 - **Two independent mixes** — Send one balance to the call (**Call**) and monitor a completely different balance in your headphones (**Ears**), e.g., hear your guitar and backing track without hearing your own mic latency.
-- **Channel-by-channel interface control** — Pull a mono channel or a stereo pair from any input of a multichannel USB audio interface. Every strip has pan/balance, fader, mute, and live level meters.
+- **Any channel count → uncompressed stereo output** — Works with multichannel USB audio interfaces of any channel count (not just inputs 1–2). Pull any mono channel or stereo pair with pan/balance, fader, mute, and live level meters, mixed end-to-end into an uncompressed 48 kHz stereo PCM signal on `Brooky Out`.
 - **Apps & system audio as inputs** *(macOS 14.2+)* — Mix in a single app (YouTube in a browser, DAW, media player) or all Mac audio. When capturing the whole Mac, Brooky and call apps are automatically excluded to prevent echo.
 - **Starts with the call** — Mixing starts automatically as soon as an app listens to `Brooky Out`, and stops a few seconds after the call ends.
 - **Menu bar mixer** — Close the main window and keep mixing; adjust Call/Ears levels or mute any strip directly from the menu bar.
