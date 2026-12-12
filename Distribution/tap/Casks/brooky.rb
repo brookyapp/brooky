@@ -2,7 +2,7 @@ cask "brooky" do
   version "@VERSION@"
   sha256 "@DMG_SHA256@"
 
-  url "https://github.com/brookyapp/homebrew-tap/releases/download/v#{version}/Brooky-#{version}.dmg"
+  url "https://github.com/brookyapp/brooky/releases/download/v#{version}/Brooky-#{version}.dmg"
   name "Brooky"
   desc "Mixer for calls: microphone, audio interfaces and apps into one input"
   homepage "https://brookyapp.github.io/"

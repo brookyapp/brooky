@@ -84,19 +84,17 @@ SPARKLE         := $(BUILD)/sparkle-$(SPARKLE_VERSION)
 SPARKLE_BIN     := $(SPARKLE)/Sparkle.framework/Versions/B/Sparkle
 APP_SPARKLE     := $(APP)/Contents/Frameworks/Sparkle.framework
 
-# Where releases are published (docs/design.md, §9). The code stays private;
-# what users get is public, in the GitHub organization ORG:
+# Where releases are published (docs/design.md, §9), in the GitHub organization ORG:
+#   ORG/brooky         the source code and each version's zip and dmg as its releases
 #   ORG/ORG.github.io  the site: the page, install.sh, and appcast.xml, where
 #                      the app looks for updates (SPARKLE_FEED_URL)
-#   ORG/homebrew-tap   the Homebrew cask, and each version's zip and dmg as
-#                      its releases
-# Every version also goes to this repository's private releases, the archive.
+#   ORG/homebrew-tap   the Homebrew cask pointing to ORG/brooky releases
 ORG          := brookyapp
 SITE_REPO    := $(ORG)/$(ORG).github.io
 TAP_REPO     := $(ORG)/homebrew-tap
-GITHUB_REPO  := joeyave/macos-audio-mixer
+GITHUB_REPO  := $(ORG)/brooky
 SITE_URL     := https://$(ORG).github.io
-DOWNLOADS    := https://github.com/$(TAP_REPO)/releases/download/v$(APP_VERSION)
+DOWNLOADS    := https://github.com/$(GITHUB_REPO)/releases/download/v$(APP_VERSION)
 RELEASE      := $(BUILD)/release
 RELEASE_ZIP  := $(RELEASE)/$(APP_EXECUTABLE)-$(APP_VERSION).zip
 RELEASE_DMG  := $(RELEASE)/$(notdir $(DMG))
@@ -379,15 +377,13 @@ dist: $(SITE_DEPS)
 	cp Distribution/tap/README.md $(DIST)/tap/
 	@! grep -rnI '@[A-Z0-9_]*@' $(DIST) || { echo "Something in $(DIST) was not filled in." >&2; exit 1; }
 
-# Needs gh, logged in with access to ORG. The tap first, then its release with
-# the files, then the site, whose appcast tells installed copies to update.
+# Needs gh, logged in with access to ORG. The release first so the download URLs
+# exist, then the tap, then the site whose appcast tells installed copies to update.
 publish: dist
-	scripts/publish-repo.sh $(TAP_REPO) $(DIST)/tap "$(APP_NAME) $(APP_VERSION)"
-	gh release create v$(APP_VERSION) --repo $(TAP_REPO) --target main --title "$(APP_NAME) $(APP_VERSION)" \
-	    --notes-file $(NOTES) $(RELEASE_ZIP) $(RELEASE_DMG)
-	scripts/publish-repo.sh $(SITE_REPO) $(DIST)/site "$(APP_NAME) $(APP_VERSION)"
 	gh release create v$(APP_VERSION) --repo $(GITHUB_REPO) --target main --title "$(APP_NAME) $(APP_VERSION)" \
 	    --notes-file $(NOTES) $(RELEASE_ZIP) $(RELEASE_DMG) $(RELEASE)/appcast.xml
+	scripts/publish-repo.sh $(TAP_REPO) $(DIST)/tap "$(APP_NAME) $(APP_VERSION)"
+	scripts/publish-repo.sh $(SITE_REPO) $(DIST)/site "$(APP_NAME) $(APP_VERSION)"
 
 # The same app from App/Brooky.xcodeproj, Debug, with the SwiftUI previews
 # compiled in: checks that the Xcode project still builds.
