@@ -173,4 +173,4 @@ build/mixer run --input "HX Stomp" --strip stereo:1/2 --input "MacBook" --strip 
 
 ## License
 
-Brooky is free software licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) for details.
+Brooky is free software created by [@joeyave](https://github.com/joeyave) and licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) for details.
