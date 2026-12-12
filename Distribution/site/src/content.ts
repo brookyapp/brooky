@@ -3,9 +3,9 @@
 // nothing planned.
 
 export const name = 'Brooky';
-export const title = 'Brooky — a free audio mixer for calls on the Mac';
+export const title = 'Brooky — a free, open-source audio mixer for calls on the Mac';
 export const description =
-  'Brooky is a free macOS app that mixes your microphone, the channels of an audio interface, apps and the sound ' +
+  'Brooky is a free, open-source macOS app that mixes your microphone, the channels of an audio interface, apps and the sound ' +
   'of your Mac into one microphone for Zoom, Teams, OBS and browser calls, with a separate mix for your headphones.';
 
 export const headline = 'Mix your mic, instruments and apps into one call microphone';
@@ -55,8 +55,8 @@ export const faq = [
        'microphone, audio-interface channels, apps and system sound, which you set with faders like on a mixing desk.',
   },
   {
-    q: 'Is it free?',
-    a: 'Yes. Download it and use it. There is no account and no sign-up.',
+    q: 'Is it free and open source?',
+    a: 'Yes. Brooky is free and open source under the GNU GPLv3 license, with no account and no sign-up. You can inspect or build the source code on GitHub.',
   },
   {
     q: 'Which apps can use it?',

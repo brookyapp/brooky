@@ -1,7 +1,7 @@
 // llms.txt: the page in plain Markdown, for AI assistants and the crawlers
 // that read it (https://llmstxt.org).
 import type { APIRoute } from 'astro';
-import { release, site, installCommand, brewCommand } from '../release';
+import { release, site, repo, installCommand, brewCommand } from '../release';
 import { name, description, worksWith, steps, features, faq } from '../content';
 
 export const GET: APIRoute = () => {
@@ -10,6 +10,8 @@ export const GET: APIRoute = () => {
 > ${description}
 
 - Price: free, no account
+- License: GNU GPLv3 (open source)
+- Source: ${repo}
 - Platform: macOS ${release.minMacOS} or later, Apple silicon and Intel
 - Current version: ${release.version}
 - Download: ${release.dmgUrl}

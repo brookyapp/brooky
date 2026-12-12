@@ -1,7 +1,7 @@
 ---
 import { getImage } from 'astro:assets';
 import Shot from '../components/Shot.astro';
-import { release, site, installCommand, brewCommand } from '../release';
+import { release, site, repo, installCommand, brewCommand } from '../release';
 import { name, title, description, headline, lead, worksWith, steps, features, faq } from '../content';
 
 import appIcon from '../../../../App/Icon/AppIcon-1024.png';
@@ -44,6 +44,7 @@ const structuredData = [
     image: absolute(touchIcon.src),
     screenshot: absolute(ogImage.src),
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+    license: 'https://www.gnu.org/licenses/gpl-3.0.html',
     featureList: features.map((f) => `${f.title}: ${f.text}`),
   },
   {
@@ -91,13 +92,14 @@ const structuredData = [
       <a href="#features">Features</a>
       <a href="#faq">FAQ</a>
       <a href="#install">Install</a>
+      <a href={repo}>GitHub</a>
     </nav>
     <a class="button small" href={release.dmgUrl}>Download</a>
   </header>
 
   <main>
     <section class="hero">
-      <p class="eyebrow"><span class="dot"></span>Free audio mixer for macOS</p>
+      <p class="eyebrow"><span class="dot"></span>Free &amp; open-source audio mixer for macOS</p>
       <h1>{headline}</h1>
       <p class="lead">{lead}</p>
       <div class="cta">
@@ -106,8 +108,9 @@ const structuredData = [
           {download}
         </a>
         <a class="link" href="#install">Terminal or Homebrew</a>
+        <a class="link" href={repo}>Source on GitHub</a>
       </div>
-      <p class="meta">Version {release.version} · {requirements} · Free</p>
+      <p class="meta">Version {release.version} · {requirements} · Open source (GPLv3)</p>
     </section>
 
     <div class="showcase">
@@ -189,8 +192,8 @@ const structuredData = [
 
     <section class="free">
       <img src={icon192.src} width="96" height="96" alt="" loading="lazy" />
-      <h2>Free. No account, no sign-up.</h2>
-      <p>Download Brooky and use it. It updates itself when a new version is out.</p>
+      <h2>Free and open source.</h2>
+      <p>No account, no sign-up. Licensed under GPLv3 — view the source on <a href={repo}>GitHub</a>. Updates itself when a new version is out.</p>
       <a class="button" href={release.dmgUrl}>{download} {release.version}</a>
       <p class="meta">{requirements}</p>
     </section>
@@ -232,8 +235,8 @@ const structuredData = [
 
   <footer>
     <span>{name} {release.version}</span>
-    <a href="https://github.com/brookyapp/brooky">GitHub</a>
-    <a href="https://github.com/brookyapp/brooky/releases">Releases</a>
+    <a href={repo}>GitHub</a>
+    <a href={`${repo}/releases`}>Releases</a>
     <a href="/llms.txt">llms.txt</a>
   </footer>
 </body>

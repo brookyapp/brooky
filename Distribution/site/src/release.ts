@@ -19,5 +19,6 @@ export const release = {
 };
 
 export const site = 'https://brookyapp.github.io';
+export const repo = 'https://github.com/brookyapp/brooky';
 export const installCommand = `curl -fsSL ${site}/install.sh | bash`;
 export const brewCommand = 'brew install --cask brookyapp/tap/brooky';
