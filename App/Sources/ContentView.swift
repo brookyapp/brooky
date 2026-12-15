@@ -47,12 +47,23 @@ struct StatusPill: View {
                 .font(.system(size: 12).monospacedDigit())
                 .foregroundStyle(Palette.secondary)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 5)
-        .background(Palette.groove.opacity(0.6), in: Capsule())
-        .overlay(Capsule().strokeBorder(Palette.line))
+        // From macOS 26 the toolbar puts the item on a capsule of glass, so
+        // the pill draws none of its own there: two would nest.
+        .padding(.horizontal, Self.onGlass ? 10 : 12)
+        .padding(.vertical, Self.onGlass ? 0 : 5)
+        .background(Self.onGlass ? Color.clear : Palette.groove.opacity(0.6), in: Capsule())
+        .overlay(Capsule().strokeBorder(Self.onGlass ? Color.clear : Palette.line))
         .help(help)
     }
+
+    /// Whether toolbar items sit on glass: on macOS 26 and later, in an app
+    /// built with its SDK (Swift 6.2, Xcode 26).
+    static let onGlass: Bool = {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) { return true }
+        #endif
+        return false
+    }()
 
     private var color: Color {
         if !model.running { return Palette.tertiary }
