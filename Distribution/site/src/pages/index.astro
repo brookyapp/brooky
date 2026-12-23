@@ -1,7 +1,7 @@
 ---
 import { getImage } from 'astro:assets';
 import Shot from '../components/Shot.astro';
-import { release, site, repo, installCommand, brewCommand } from '../release';
+import { release, site, repo, counter, installCommand, brewCommand } from '../release';
 import { name, title, description, headline, lead, worksWith, steps, features, faq } from '../content';
 
 import appIcon from '../../../../App/Icon/AppIcon-1024.png';
@@ -239,6 +239,24 @@ const structuredData = [
     <a href={`${repo}/releases`}>Releases</a>
     <a href="/llms.txt">llms.txt</a>
   </footer>
+
+  {/* A visit and a click on Download, for daily totals: no cookies, nothing about the visitor. */}
+  <script is:inline define:vars={{ counter }}>
+    try {
+      const send = (data) => { try { navigator.sendBeacon(counter, new URLSearchParams(data)); } catch {} };
+      const visit = () => {
+        const from = document.referrer ? new URL(document.referrer).hostname : '';
+        const utm = new URLSearchParams(location.search).get('utm_source') || '';
+        if (from !== location.hostname) send({ kind: 'visit', from, utm });
+      };
+      if (document.prerendering) document.addEventListener('prerenderingchange', visit, { once: true });
+      else visit();
+      document.addEventListener('click', (event) => {
+        const file = event.target.closest('a')?.href.match(/Brooky-([\d.]+)\.dmg$/);
+        if (file) send({ kind: 'click', version: file[1] });
+      });
+    } catch {}
+  </script>
 </body>
 </html>
 

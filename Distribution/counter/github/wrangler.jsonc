@@ -1,0 +1,13 @@
+{
+  // The half that reads GitHub's download counts on a schedule. It has no public address.
+  "name": "brooky-github",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-17",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "triggers": { "crons": ["29,59 * * * *"] },
+  "d1_databases": [
+    { "binding": "STATS", "database_name": "brooky-stats", "database_id": "5c28d46d-33db-4ddd-b637-ce7d1378ee31" }
+  ]
+}

@@ -20,5 +20,7 @@ export const release = {
 
 export const site = 'https://brookyapp.github.io';
 export const repo = 'https://github.com/brookyapp/brooky';
+// Counts visits and downloads (Distribution/counter).
+export const counter = 'https://brooky-api.pages.dev/hit';
 export const installCommand = `curl -fsSL ${site}/install.sh | bash`;
 export const brewCommand = 'brew install --cask brookyapp/tap/brooky';

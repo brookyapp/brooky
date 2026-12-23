@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths-ignore:
       - 'Distribution/site/**'
+      - 'Distribution/counter/**'
       - 'docs/**'
       - 'notes/**'
       - '*.md'
@@ -12,6 +13,7 @@ on:
   pull_request:
     paths-ignore:
       - 'Distribution/site/**'
+      - 'Distribution/counter/**'
       - 'docs/**'
       - 'notes/**'
       - '*.md'

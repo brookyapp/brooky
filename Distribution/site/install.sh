@@ -52,5 +52,7 @@ fi
 
 rm -rf "${APP:?}"
 ditto "$work/Brooky.app" "$APP"
+# One more in the daily total of installs: the version, and nothing about you or this Mac.
+curl -fs -m 3 -o /dev/null -d "kind=terminal&version=$VERSION" https://brooky-api.pages.dev/hit || true
 echo "Installed Brooky $VERSION in $APPDIR. Opening it…"
 open "$APP"

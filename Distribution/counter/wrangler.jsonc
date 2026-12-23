@@ -1,0 +1,9 @@
+{
+  // The public half, on Cloudflare Pages: public/_worker.js at https://brooky-api.pages.dev
+  "name": "brooky-api",
+  "compatibility_date": "2026-12-17",
+  "pages_build_output_dir": "./public",
+  "d1_databases": [
+    { "binding": "STATS", "database_name": "brooky-stats", "database_id": "5c28d46d-33db-4ddd-b637-ce7d1378ee31" }
+  ]
+}

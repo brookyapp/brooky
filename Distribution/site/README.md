@@ -1,6 +1,6 @@
 # The site
 
-The page at [brookyapp.github.io](https://brookyapp.github.io): one static page built with [Astro](https://astro.build). It ships no JavaScript. Next to it are the files that search engines and AI assistants read: `llms.txt`, `robots.txt` and `sitemap.xml`. The page also carries structured data (`SoftwareApplication` and `FAQPage`) and a picture for link previews.
+The page at [brookyapp.github.io](https://brookyapp.github.io): one static page built with [Astro](https://astro.build). Its only JavaScript is a few lines that count visits and clicks on Download ([`Distribution/counter`](../counter)). Next to it are the files that search engines and AI assistants read: `llms.txt`, `robots.txt` and `sitemap.xml`. The page also carries structured data (`SoftwareApplication` and `FAQPage`) and a picture for link previews.
 
 - `src/content.ts` holds the words: the headline, steps, features and questions. The page, its structured data and `llms.txt` all take them from there. Describe only what the released app does.
 - `src/release.ts` holds the version, the lowest macOS and the download address. The Makefile passes them in.
