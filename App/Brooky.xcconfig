@@ -17,7 +17,9 @@ MACOSX_DEPLOYMENT_TARGET = 14.0
 // public half of the key that signs them, from `make update-key`. With no
 // key the app has no updater. Only `make app` builds the updater in.
 // In this file // starts a comment, so the URL's // is written /$()/.
-SPARKLE_FEED_URL = https:/$()/brookyapp.github.io/appcast.xml
+// The address counts the check (Distribution/counter) and sends the app on to
+// appcast.xml on the site, which 0.1.1 and older read directly.
+SPARKLE_FEED_URL = https:/$()/brooky-api.pages.dev/appcast.xml
 SPARKLE_PUBLIC_KEY = 4xVF/XPXhfxd+aykWVD+Po6qUh2cLk63e5iQIpGda3M=
 
 // Below: settings for Xcode only. `make app` passes the same things to

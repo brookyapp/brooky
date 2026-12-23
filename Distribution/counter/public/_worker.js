@@ -1,5 +1,7 @@
-// Counts visits, clicks on Download and Terminal installs: only totals per day, no addresses or
-// identifiers. The page and install.sh send them to POST /hit and never wait for the answer.
+// Counts visits, clicks on Download, Terminal installs and update checks: only totals per day, no
+// addresses or identifiers. The page and install.sh send theirs to POST /hit and never wait for the answer.
+// Brooky looks for updates at /appcast.xml (SPARKLE_FEED_URL in App/Brooky.xcconfig), which sends it on to
+// the site. That address is in every installed copy after 0.1.1, so it must keep working.
 // Grafana reads the totals at STATS_PATH?by=day|detail|country|total&kind=dmg,terminal&from=<ms>&to=<ms>
 // (kind=zip,-terminal subtracts). STATS_PATH is a secret of the Pages project and not in this repository.
 const SITE = 'https://brookyapp.github.io';
@@ -27,9 +29,17 @@ export function classify(headers, data) {
   return kind === 'visit' ? [kind, source(data, agent)] : null;
 }
 
+// The version of Brooky that looks for updates.
+export function check(headers) {
+  const version = (headers.get('User-Agent') || '').match(/^Brooky\/(\d[\d.]{0,11}) Sparkle\//)?.[1];
+  return version ? ['check', version] : null;
+}
+
 async function count(request, env) {
   try {
-    const hit = classify(request.headers, new URLSearchParams((await request.text()).slice(0, 500)));
+    const hit = request.method === 'POST'
+      ? classify(request.headers, new URLSearchParams((await request.text()).slice(0, 500)))
+      : check(request.headers);
     if (hit) await env.STATS.prepare(
       'INSERT INTO hits (day, kind, detail, country, n) VALUES (?, ?, ?, ?, 1) ON CONFLICT DO UPDATE SET n = n + 1',
     ).bind(day(Date.now()), ...hit, request.cf?.country || '??').run();
@@ -66,9 +76,13 @@ async function stats(url, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, context) {
     const url = new URL(request.url);
     if (url.pathname === '/hit' && request.method === 'POST') return count(request, env);
+    if (url.pathname === '/appcast.xml') {
+      if (request.method === 'GET') context.waitUntil(count(request, env));
+      return new Response(null, { status: 302, headers: { Location: `${SITE}/appcast.xml`, 'Cache-Control': 'no-store' } });
+    }
     if (env.STATS_PATH && url.pathname === env.STATS_PATH) return stats(url, env);
     return new Response('Not found', { status: 404 });
   },

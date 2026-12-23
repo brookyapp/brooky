@@ -87,7 +87,7 @@ APP_SPARKLE     := $(APP)/Contents/Frameworks/Sparkle.framework
 # Where releases are published (docs/design.md, §9), in the GitHub organization ORG:
 #   ORG/brooky         the source code and each version's zip and dmg as its releases
 #   ORG/ORG.github.io  the site: the page, install.sh, and appcast.xml, where
-#                      the app looks for updates (SPARKLE_FEED_URL)
+#                      SPARKLE_FEED_URL sends the app to look for updates
 #   ORG/homebrew-tap   the Homebrew cask pointing to ORG/brooky releases
 ORG          := brookyapp
 SITE_REPO    := $(ORG)/$(ORG).github.io
@@ -320,8 +320,8 @@ update-key: $(SPARKLE_BIN)
 # shows when it offers the update.
 release: $(DMG)
 	@test -n "$(UPDATE_KEY)" || { echo "There is no update key yet: run make update-key." >&2; exit 1; }
-	@test "$(FEED_URL)" = "$(SITE_URL)/appcast.xml" || \
-	    { echo "SPARKLE_FEED_URL in $(APP_CONFIG) is not $(SITE_URL)/appcast.xml." >&2; exit 1; }
+	@test "$$(curl -fsS -o /dev/null -w '%{redirect_url}' "$(FEED_URL)")" = "$(SITE_URL)/appcast.xml" || \
+	    { echo "SPARKLE_FEED_URL in $(APP_CONFIG) does not lead to $(SITE_URL)/appcast.xml." >&2; exit 1; }
 	@test -f $(NOTES) || { echo "Write $(NOTES) first." >&2; exit 1; }
 	rm -rf $(RELEASE)
 	mkdir -p $(RELEASE)
