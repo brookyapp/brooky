@@ -9,8 +9,8 @@ PRODUCT_NAME = Brooky
 APP_DISPLAY_NAME = Brooky
 PRODUCT_BUNDLE_IDENTIFIER = io.github.joeyave.brooky
 // Independent of the driver's version (docs/design.md, §5).
-MARKETING_VERSION = 0.1.1
-CURRENT_PROJECT_VERSION = 0.1.1
+MARKETING_VERSION = 0.1.2
+CURRENT_PROJECT_VERSION = 0.1.2
 // Must match MIN_MACOS in the Makefile, which checks it.
 MACOSX_DEPLOYMENT_TARGET = 14.0
 // Updates (docs/design.md, §9): where the app looks for them, and the
