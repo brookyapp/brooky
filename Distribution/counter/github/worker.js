@@ -1,6 +1,7 @@
-// Twice an hour: how many more times GitHub has served each dmg and zip since the last look, added to
+// Every ten minutes: how many more times GitHub has served each dmg and zip since the last look, added to
 // the same daily totals. GitHub gives only a running total, with no days and no countries.
 // The dmg is a first install (the page, GitHub or Homebrew); the zip is an update or install.sh.
+// About a third of the looks get a 403: GitHub limits requests per address, and Cloudflare's are shared.
 const REPOS = ['brookyapp/brooky', 'brookyapp/homebrew-tap'];
 const day = (time) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv' }).format(time);
 
